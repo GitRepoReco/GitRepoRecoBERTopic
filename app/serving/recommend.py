@@ -14,9 +14,13 @@ from ..training import metrics
 from .runtime import Runtime
 
 REPO_COLS = ("r.id, r.name, r.full_name, r.description, r.url, r.homepage_url, r.open_graph_image_url, r.stars, r.forks, r.language, "
-             "r.language_color, r.owner_login, r.owner_avatar_url, r.license_name, r.topics, r.is_archived, r.is_fork, r.created_at, r.pushed_at")
+             "r.language_color, r.owner_login, r.owner_avatar_url, r.license_name, r.topics, r.is_archived, r.is_fork, r.created_at, r.pushed_at, "
+             "r.default_branch, r.visibility, r.disk_usage_kb, r.languages, r.total_releases, r.total_issues_open, r.total_prs_open, "
+             "r.total_watchers, r.last_commit_date")
 _KEYS = ["id", "name", "full_name", "description", "url", "homepage_url", "open_graph_image_url", "stars", "forks", "language",
-         "language_color", "owner_login", "owner_avatar_url", "license_name", "topics", "is_archived", "is_fork", "created_at", "pushed_at"]
+         "language_color", "owner_login", "owner_avatar_url", "license_name", "topics", "is_archived", "is_fork", "created_at", "pushed_at",
+         "default_branch", "visibility", "disk_usage_kb", "languages", "total_releases", "total_issues_open", "total_prs_open",
+         "total_watchers", "last_commit_date"]
 FILTERS = " AND COALESCE(r.is_fork, false) = false AND COALESCE(r.is_archived, false) = false AND COALESCE(r.is_disabled, false) = false"
 
 
@@ -58,7 +62,7 @@ def _vec(v) -> str:
 
 def _row(cols, row) -> dict:
     d = dict(zip(cols, row))
-    for k in ("created_at", "pushed_at"):
+    for k in ("created_at", "pushed_at", "last_commit_date"):
         if d.get(k) is not None:
             d[k] = d[k].isoformat()
     return d

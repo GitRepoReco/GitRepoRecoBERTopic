@@ -83,7 +83,7 @@ def test_recommendations_need_an_active_model_then_work(client, model_a, seeded)
     assert len(rec["interests"]) >= 2 and abs(sum(i["weight"] for i in rec["interests"]) - 1) < 0.05
     first = rec["items"][0]
     assert first["similar_to"]["full_name"] and first["interest"]["topic_id"] is not None and 0 < first["score"] <= 1
-    assert {"full_name", "stars", "language", "owner_login", "topics", "url"} <= set(first)
+    assert {"full_name", "stars", "language", "owner_login", "topics", "url", "total_watchers", "total_releases", "languages", "last_commit_date"} <= set(first)
 
     bob = client.get("/recommendations/bob").json()
     assert all(THEME_OF[i["id"]] == 5 for i in bob["items"] if i["id"] in THEME_OF)
