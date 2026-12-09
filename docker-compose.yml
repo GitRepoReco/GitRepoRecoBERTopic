@@ -1,0 +1,43 @@
+services:
+  topics:
+    image: ghcr.io/gitreporeco/gitreporecobertopic:${APP_TAG:-latest}
+    # build: .                      # pour construire en local plutôt que tirer l'image
+    container_name: gitreporeco_topics
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-github_data}
+      POSTGRES_USER: ${POSTGRES_USER:-github_topics}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?mot de passe du rôle github_topics (TOPICS_DB_PASSWORD de la stack Setup)}
+      ANALYZER_URL: ${ANALYZER_URL:-https://analyzer.gitreporeco.duckdns.org}
+      PUBLIC_READ: ${PUBLIC_READ:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://gitreporeco.duckdns.org,http://gitreporeco.duckdns.org,http://localhost:4200}
+      TRAIN_CPUS: ${TRAIN_CPUS:-4}
+      AUTO_ASSIGN_MINUTES: ${AUTO_ASSIGN_MINUTES:-60}
+
+    ports:
+      - "${TOPICS_PORT:-32003}:8000"
+
+    # Plafonds, pas des réservations : au repos le conteneur occupe quelques centaines de Mo ; un entraînement monte jusqu'à ces limites
+    # puis les rend à sa fin (processus à part). Si la mémoire dépasse 16 Go, le noyau tue le processus d'entraînement, pas l'API.
+    mem_limit: 16g
+    memswap_limit: 16g
+    cpus: 4
+    shm_size: 1g
+
+    healthcheck:
+      test: ["CMD", "python", "app/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+    networks:
+      - gitreporeco-net
+
+networks:
+  gitreporeco-net:
+    name: gitreporeco-net
+    driver: bridge
