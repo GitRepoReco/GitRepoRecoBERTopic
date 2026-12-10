@@ -1,4 +1,4 @@
-"""Extraction du corpus d'entraînement : repos + embeddings (768) + texte nettoyé, par lots, sans jamais garder les README bruts."""
+"""Extraction of the training corpus: repos + embeddings (768) + cleaned text, in batches, never keeping raw READMEs."""
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -36,7 +36,7 @@ def fingerprint(conn) -> dict:
 
 
 def pick_ids(conn, sample_size: int, seed: int) -> list[str]:
-    """Identifiants des repos à utiliser : tous, ou un tirage reproductible (tri sur un hachage, indépendant de l'ordre d'insertion)."""
+    """IDs of the repos to use: all of them, or a reproducible draw (sorted on a hash, independent of insertion order)."""
     with conn.cursor() as cur:
         if sample_size and sample_size > 0:
             cur.execute("SELECT repository_id FROM embedding.repo_embeddings ORDER BY md5(repository_id || %s::text) LIMIT %s", (seed, int(sample_size * 1.1) + 10))
@@ -70,7 +70,7 @@ def load_corpus(conn, sample_size: int, seed: int, readme_chars: int, min_text_c
         if on_progress:
             on_progress(min(1.0, (start + len(batch)) / max(len(ids), 1)))
     corpus.X = np.vstack(chunks) if chunks else np.zeros((0, DIM), np.float32)
-    if sample_size and len(corpus.ids) > sample_size:                          # on avait pris 10 % de marge pour compenser les textes trop courts
+    if sample_size and len(corpus.ids) > sample_size:                          # a 10% margin was taken to compensate for texts that are too short
         n = sample_size
         corpus.ids, corpus.docs, corpus.stars, corpus.tags = corpus.ids[:n], corpus.docs[:n], corpus.stars[:n], corpus.tags[:n]
         corpus.X = corpus.X[:n]

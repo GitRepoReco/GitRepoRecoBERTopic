@@ -1,21 +1,21 @@
-"""Texte d'un repo pour BERTopic : le texte ne sert qu'à NOMMER les topics (le regroupement vient des embeddings).
+"""Text of a repo for BERTopic: the text is only used to NAME the topics (the grouping comes from the embeddings).
 
-On retire ce qui n'a pas de sens thématique : badges, images, blocs de code, URL, HTML, tableaux, boilerplate de licence.
+We remove what carries no thematic meaning: badges, images, code blocks, URLs, HTML, tables, license boilerplate.
 """
 import re
 
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
 
 _RE = [
-    (re.compile(r"<!--.*?-->", re.S), " "),                                   # commentaires HTML
-    (re.compile(r"```.*?```", re.S), " "),                                    # blocs de code
-    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), " "),                               # images et badges markdown
-    (re.compile(r"\[([^\]]*)\]\([^)]*\)"), r"\1"),                            # [texte](lien) -> texte
-    (re.compile(r"<[^>]+>"), " "),                                            # balises HTML
+    (re.compile(r"<!--.*?-->", re.S), " "),                                   # HTML comments
+    (re.compile(r"```.*?```", re.S), " "),                                    # code blocks
+    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), " "),                               # markdown images and badges
+    (re.compile(r"\[([^\]]*)\]\([^)]*\)"), r"\1"),                            # [text](link) -> text
+    (re.compile(r"<[^>]+>"), " "),                                            # HTML tags
     (re.compile(r"https?://\S+|www\.\S+"), " "),                              # URL
-    (re.compile(r"`[^`]*`"), " "),                                            # code en ligne
-    (re.compile(r"[|#*>_=~\-]{2,}"), " "),                                    # séparateurs markdown, tableaux
-    (re.compile(r"\S+@\S+\.\S+"), " "),                                       # adresses e-mail
+    (re.compile(r"`[^`]*`"), " "),                                            # inline code
+    (re.compile(r"[|#*>_=~\-]{2,}"), " "),                                    # markdown separators, tables
+    (re.compile(r"\S+@\S+\.\S+"), " "),                                       # e-mail addresses
     (re.compile(r"[^.\n]*\b(?:code of conduct|trademarks?|licensed under|copyright)\b[^.\n]*\.?", re.I), " "),   # boilerplate
 ]
 
@@ -25,7 +25,7 @@ def clean_readme(text, n: int) -> str:
         return ""
     for rx, rep in _RE:
         text = rx.sub(rep, text)
-    text = re.sub(r"[^\w\s\.\+#'-]", " ", text)                               # emojis et ponctuation
+    text = re.sub(r"[^\w\s\.\+#'-]", " ", text)                               # emojis and punctuation
     return re.sub(r"\s+", " ", text).strip()[:n]
 
 
@@ -38,7 +38,8 @@ def build_doc(name, description, topics, readme, readme_chars: int) -> str:
     return re.sub(r"\s+", " ", " . ".join(p for p in parts if p)).strip()
 
 
-FR = ("le la les un une des du de d l et ou en au aux ce cet cette ces je tu il elle on nous vous ils elles qui que quoi dont où pour par sur "
+FR = (   # French stopwords (functional data: READMEs written in French are filtered with them)
+   "le la les un une des du de d l et ou en au aux ce cet cette ces je tu il elle on nous vous ils elles qui que quoi dont où pour par sur "
       "sous avec sans dans est sont être avoir fait faire plus moins très aussi mais donc car comme si ne pas se sa son ses leur leurs notre "
       "votre ici cela ça").split()
 README_NOISE = (

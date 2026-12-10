@@ -4,8 +4,8 @@ uvicorn==0.56.0
 pydantic==2.14.4
 httpx==0.29.0
 psycopg2-binary==2.9.13
-# Entraînement (BERTopic est installé à part, sans ses dépendances : voir Dockerfile. Il tirerait torch et
-# sentence-transformers, 6 Go pour rien : les embeddings viennent de la base, jamais du texte.)
+# Training (BERTopic is installed separately, without its dependencies: see Dockerfile. It would pull in torch and
+# sentence-transformers, 6 GB for nothing: the embeddings come from the database, never from the text.)
 numpy==2.5.5
 pandas==3.1.2
 scipy==1.18.1

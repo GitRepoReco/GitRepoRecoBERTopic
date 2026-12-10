@@ -1,4 +1,4 @@
-"""Chaîne complète sur données synthétiques : entraînement (processus séparé) -> rattachement -> activation -> recommandations -> évaluation."""
+"""Full chain on synthetic data: training (separate process) -> assignment -> activation -> recommendations -> evaluation."""
 import numpy as np
 import psycopg2
 
@@ -15,7 +15,7 @@ def _q(sql, args=()):
 def test_training_produces_a_usable_model(client, model_a):
     m = client.get(f"/models/{model_a}").json()
     assert m["status"] == "candidate" and m["algorithm"] == "bertopic" and m["finished_at"]
-    assert 10 <= m["n_topics"] <= 40, m["n_topics"]                       # 20 thèmes synthétiques
+    assert 10 <= m["n_topics"] <= 40, m["n_topics"]                       # 20 synthetic themes
     assert m["embedding_model"] == "intfloat/multilingual-e5-base"
     met = m["metrics"]
     for key in ("outlier_rate", "word_diversity", "npmi_mean", "peak_rss_mb", "timing", "top_prob_median", "entropy_median", "holdout",
@@ -23,7 +23,7 @@ def test_training_produces_a_usable_model(client, model_a):
         assert key in met, key
     assert met["peak_rss_mb"] > 50 and met["timing"]["fit_s"] > 0 and met["holdout"]["agreement_bertopic_vs_distribution"] is not None
     assert 0 <= met["outlier_rate"] <= 1 and met["npmi_mean"] is not None
-    assert m["params"]["min_cluster_size"] == 15                           # copie exacte des hyperparamètres
+    assert m["params"]["min_cluster_size"] == 15                           # exact copy of the hyperparameters
     jobs = client.get(f"/jobs?model_id={model_a}&kind=train").json()
     assert jobs[0]["status"] == "done" and jobs[0]["progress"] == 1
     ev = client.get(f"/jobs/{jobs[0]['id']}").json()["events"]
@@ -43,7 +43,7 @@ def test_every_embedded_repo_is_assigned_with_a_valid_distribution(client, model
     mx = _q("SELECT max(c), min(c) FROM (SELECT count(*) c FROM topics.repo_topics WHERE model_id = %s GROUP BY repository_id) t", (model_a,))[0]
     assert mx[0] <= 20 and mx[1] >= 1
     assert _q("SELECT count(*) FROM (SELECT sum(prob) s FROM topics.repo_topics WHERE model_id = %s GROUP BY repository_id) t WHERE s > 1.0001", (model_a,))[0][0] == 0
-    # un topic = un thème : pureté élevée
+    # one topic = one theme: high purity
     rows = _q("SELECT repository_id, top_topic FROM topics.repo_assignments WHERE model_id = %s AND repository_id LIKE 'SV\\_%%'", (model_a,))
     by_topic = {}
     for rid, t in rows:
@@ -62,7 +62,7 @@ def test_assignment_is_incremental(client, model_a, seeded):
     j = wait_job(client, r.json()["id"])
     assert j["status"] == "done" and "1 repos" in j["message"]
     a = _q("SELECT top_topic FROM topics.repo_assignments WHERE model_id = %s AND repository_id IN ('SV_NEW','SV_0')", (model_a,))
-    assert len({x[0] for x in a}) == 1                                    # même vecteur -> même topic
+    assert len({x[0] for x in a}) == 1                                    # same vector -> same topic
     _q("DELETE FROM github.repositories WHERE id = 'SV_NEW'")
 
 
@@ -76,10 +76,10 @@ def test_recommendations_need_an_active_model_then_work(client, model_a, seeded)
     assert rec["model"]["id"] == model_a and rec["profile"]["n_used"] == 14 and rec["latency_ms"] > 0
     assert len(rec["items"]) == 12 and len({i["id"] for i in rec["items"]}) == 12
     own = set(seeded[0][:8]) | set(seeded[1][:6])
-    assert not {i["id"] for i in rec["items"]} & own                       # jamais un repo déjà connu du profil
+    assert not {i["id"] for i in rec["items"]} & own                       # never a repo already known to the profile
     themes = [THEME_OF[i["id"]] for i in rec["items"] if i["id"] in THEME_OF]
     assert sum(t in (0, 1) for t in themes) / len(themes) >= 0.9, themes
-    assert {0, 1} <= set(themes)                                           # les DEUX centres d'intérêt sont couverts
+    assert {0, 1} <= set(themes)                                           # BOTH interests are covered
     assert len(rec["interests"]) >= 2 and abs(sum(i["weight"] for i in rec["interests"]) - 1) < 0.05
     first = rec["items"][0]
     assert first["similar_to"]["full_name"] and first["interest"]["topic_id"] is not None and 0 < first["score"] <= 1
@@ -134,7 +134,7 @@ def test_knn_baseline_version(client, model_a, seeded):
     rec = client.get(f"/recommendations/bob?model_id={kid}&k=10").json()
     assert rec["model"]["algorithm"] == "knn_embedding" and len(rec["items"]) == 10
     assert all(THEME_OF[i["id"]] == 5 for i in rec["items"] if i["id"] in THEME_OF)
-    assert client.get(f"/models/{model_a}").json()["status"] == "active"   # la baseline n'a rien changé au service
+    assert client.get(f"/models/{model_a}").json()["status"] == "active"   # the baseline changed nothing for the service
     assert client.post(f"/models/{kid}/assign", headers=ADMIN).status_code == 409
 
 
@@ -156,16 +156,16 @@ def test_offline_evaluation_compares_with_baselines(client, model_a):
 
 def test_versioning_compare_activate_delete(client, model_a, model_b):
     assert client.get(f"/models/{model_b}").json()["params"]["min_cluster_size"] == 25
-    assert client.get(f"/models/{model_b}").json()["params"]["min_df"] == 1           # hérité de from_model_id
+    assert client.get(f"/models/{model_b}").json()["params"]["min_df"] == 1           # inherited from from_model_id
     cmp = client.get(f"/models/{model_a}/compare/{model_b}").json()
     assert cmp["n_common_repos"] > 1400 and 0.5 < cmp["nmi"] <= 1 and 0.5 < cmp["agreement_a_in_b"] <= 1
-    assert client.delete(f"/models/{model_a}", headers=ADMIN).status_code == 409        # active : protégée
+    assert client.delete(f"/models/{model_a}", headers=ADMIN).status_code == 409        # active: protected
     assert client.post(f"/models/{model_b}/activate", headers=ADMIN).status_code == 200
     states = {m["id"]: m["status"] for m in client.get("/models").json()}
     assert states[model_b] == "active" and states[model_a] == "archived"
     assert sum(s == "active" for s in states.values()) == 1
     assert client.get("/recommendations/alice").json()["model"]["id"] == model_b
-    assert client.post(f"/models/{model_a}/activate", headers=ADMIN).status_code == 200  # retour arrière possible
+    assert client.post(f"/models/{model_a}/activate", headers=ADMIN).status_code == 200  # rolling back is possible
     assert client.delete(f"/models/{model_b}", headers=ADMIN).status_code == 204
     assert _q("SELECT count(*) FROM topics.topics WHERE model_id = %s", (model_b,))[0][0] == 0   # cascade
     assert _q("SELECT count(*) FROM topics.repo_topics WHERE model_id = %s", (model_b,))[0][0] == 0

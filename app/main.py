@@ -1,6 +1,6 @@
-"""GitRepoRecoBERTopic : registre de modèles de topics (BERTopic + baseline kNN), entraînement distant, métriques et recommandations.
+"""GitRepoRecoBERTopic : registry of topic models (BERTopic + kNN baseline), remote training, metrics and recommendations.
 
-Lectures : libres (PUBLIC_READ=true) ou comptes de l'analyzer ; actions (entraîner, activer, masquer un topic, annuler...) : admin.
+Reads: open (PUBLIC_READ=true) or analyzer accounts; actions (train, activate, hide a topic, cancel...): admin.
 """
 import contextlib
 import json
@@ -42,21 +42,21 @@ app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS, allow_meth
 
 @app.exception_handler(psycopg2.OperationalError)
 async def _db_down(_, exc):
-    return JSONResponse({"detail": "Base de données injoignable."}, status_code=503)
+    return JSONResponse({"detail": "Database unreachable."}, status_code=503)
 
 
 @app.exception_handler(psycopg2.errors.UndefinedTable)
 async def _schema_missing(_, exc):
-    return JSONResponse({"detail": "Schéma `topics` absent : redéployer GitRepoSetup (06_schema_topics.sql)."}, status_code=503)
+    return JSONResponse({"detail": "Schema `topics` missing: redeploy GitRepoSetup (06_schema_topics.sql)."}, status_code=503)
 
 
 @app.exception_handler(psycopg2.errors.InsufficientPrivilege)
 async def _no_privilege(_, exc):
-    return JSONResponse({"detail": "Droits insuffisants sur la base : vérifier le rôle github_topics."}, status_code=503)
+    return JSONResponse({"detail": "Insufficient database privileges: check the github_topics role."}, status_code=503)
 
 
 # ------------------------------------------------------------------------------------------------------------------------
-# utilitaires
+# utilities
 # ------------------------------------------------------------------------------------------------------------------------
 def _rows(cur) -> list[dict]:
     cols = [d[0] for d in cur.description]
@@ -79,7 +79,7 @@ def _get_model(cur, model_id: int) -> dict:
     cur.execute(f"SELECT {MODEL_COLS} FROM topics.model_versions WHERE id = %s", (model_id,))
     rows = _rows(cur)
     if not rows:
-        raise HTTPException(404, f"Modèle {model_id} introuvable.")
+        raise HTTPException(404, f"Model {model_id} not found.")
     return rows[0]
 
 
@@ -119,7 +119,7 @@ def health() -> dict:
             cur.execute("SELECT id, kind, progress FROM topics.jobs WHERE status = 'running' LIMIT 1")
             running = cur.fetchone()
     except psycopg2.Error as e:
-        raise HTTPException(503, f"Base de données : {type(e).__name__}") from None
+        raise HTTPException(503, f"Database: {type(e).__name__}") from None
     return {"status": "ok", "database": "ok", "job_manager": "active" if _manager_running(app) else "inactive",
             "active_model": {"id": active[0], "name": active[1]} if active else None,
             "running_job": {"id": running[0], "kind": running[1], "progress": running[2]} if running else None}
@@ -127,20 +127,20 @@ def health() -> dict:
 
 @app.get("/params")
 def params_schema(_=Depends(auth.read_access)) -> dict:
-    """Hyperparamètres d'entraînement (défauts, bornes, descriptions) : de quoi construire le formulaire du site."""
+    """Training hyperparameters (defaults, bounds, descriptions): everything needed to build the website form."""
     return {"train": params_mod.schema(), "recommend": {"k_max": config.MAX_K, "relation_weights": config.RELATION_WEIGHTS,
                                                         "top_k_topics_stored": config.TOP_K_TOPICS}}
 
 
 # ------------------------------------------------------------------------------------------------------------------------
-# modèles
+# models
 # ------------------------------------------------------------------------------------------------------------------------
 class ModelCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=80)
     algorithm: Literal["bertopic", "knn_embedding"] = "bertopic"
-    params: dict = Field(default_factory=dict, description="Hyperparamètres à changer (les autres : défauts, ou ceux de from_model_id).")
-    from_model_id: int | None = Field(None, description="Repartir des hyperparamètres d'une version existante.")
+    params: dict = Field(default_factory=dict, description="Hyperparameters to change (the others: defaults, or those of from_model_id).")
+    from_model_id: int | None = Field(None, description="Start again from the hyperparameters of an existing version.")
     notes: str | None = Field(None, max_length=2000)
 
 
@@ -160,7 +160,7 @@ def list_models(status: str | None = None, algorithm: str | None = None, _=Depen
 
 @app.post("/models", status_code=202)
 def create_model(body: ModelCreate, user: dict = Depends(auth.require_admin)) -> dict:
-    """Crée une version. BERTopic : met un entraînement en file (le processus d'entraînement démarre dès que le serveur est libre)."""
+    """Creates a version. BERTopic: queues a training run (the training process starts as soon as the server is free)."""
     with db.conn_ctx() as conn, conn.cursor() as cur:
         if body.algorithm == "knn_embedding":
             cur.execute(f"INSERT INTO topics.model_versions (name, algorithm, status, params, notes, created_by, finished_at) "
@@ -171,7 +171,7 @@ def create_model(body: ModelCreate, user: dict = Depends(auth.require_admin)) ->
         if body.from_model_id is not None:
             src = _get_model(cur, body.from_model_id)
             if src["algorithm"] != "bertopic":
-                raise HTTPException(422, "from_model_id doit être une version BERTopic.")
+                raise HTTPException(422, "from_model_id must be a BERTopic version.")
             base = src["params"]
         try:
             p = params_mod.TrainParams(**{**base, **body.params})
@@ -179,12 +179,12 @@ def create_model(body: ModelCreate, user: dict = Depends(auth.require_admin)) ->
             raise _validation_error(e) from None
         cur.execute("SELECT count(*) FROM topics.jobs WHERE kind = 'train' AND status IN ('queued', 'running')")
         if cur.fetchone()[0] >= MAX_PENDING_TRAININGS:
-            raise HTTPException(409, f"Déjà {MAX_PENDING_TRAININGS} entraînements en file ou en cours.")
+            raise HTTPException(409, f"Already {MAX_PENDING_TRAININGS} trainings queued or running.")
         cur.execute(f"INSERT INTO topics.model_versions (name, algorithm, status, params, notes, created_by) VALUES (%s, 'bertopic', 'training', %s::jsonb, %s, %s) "
                     f"RETURNING {MODEL_COLS}", (body.name, json.dumps(p.model_dump()), body.notes, user["username"][:32]))
         model = _rows(cur)[0]
         job = _enqueue(cur, "train", model["id"], {}, user["username"])
-    return {"model": model, "job": job, "warning": None if _manager_running(app) else "Gestionnaire de jobs inactif : l'entraînement ne démarrera pas."}
+    return {"model": model, "job": job, "warning": None if _manager_running(app) else "Job manager inactive: the training will not start."}
 
 
 @app.get("/models/{model_id}")
@@ -214,17 +214,17 @@ def patch_model(model_id: int, body: ModelPatch, _=Depends(auth.require_admin)) 
 
 @app.post("/models/{model_id}/activate")
 def activate_model(model_id: int, user: dict = Depends(auth.require_admin)) -> dict:
-    """Met cette version en service (l'ancienne passe en « archived »). Une seule version active à la fois."""
+    """Puts this version into service (the previous one becomes "archived"). Only one active version at a time."""
     with db.conn_ctx() as conn, conn.cursor() as cur:
         m = _get_model(cur, model_id)
         if m["status"] == "active":
             return m
         if m["status"] not in ("candidate", "archived"):
-            raise HTTPException(409, f"Une version « {m['status']} » ne peut pas être activée.")
+            raise HTTPException(409, f"A version with status '{m['status']}' cannot be activated.")
         if m["algorithm"] == "bertopic":
             cur.execute("SELECT count(*) FROM topics.repo_assignments WHERE model_id = %s", (model_id,))
             if cur.fetchone()[0] == 0:
-                raise HTTPException(409, "Aucun repo rattaché à cette version : lancer le rattachement avant de l'activer.")
+                raise HTTPException(409, "No repo is assigned to this version: run the assignment before activating it.")
         cur.execute("UPDATE topics.model_versions SET status = 'archived' WHERE status = 'active'")
         cur.execute("UPDATE topics.model_versions SET status = 'active', activated_at = now(), activated_by = %s WHERE id = %s", (user["username"][:32], model_id))
         out = _get_model(cur, model_id)
@@ -237,7 +237,7 @@ def archive_model(model_id: int, _=Depends(auth.require_admin)) -> dict:
     with db.conn_ctx() as conn, conn.cursor() as cur:
         m = _get_model(cur, model_id)
         if m["status"] not in ("candidate", "active"):
-            raise HTTPException(409, f"Une version « {m['status']} » ne peut pas être archivée.")
+            raise HTTPException(409, f"A version with status '{m['status']}' cannot be archived.")
         cur.execute("UPDATE topics.model_versions SET status = 'archived' WHERE id = %s", (model_id,))
         out = _get_model(cur, model_id)
     runtime.invalidate(model_id)
@@ -249,10 +249,10 @@ def delete_model(model_id: int, _=Depends(auth.require_admin)) -> Response:
     with db.conn_ctx() as conn, conn.cursor() as cur:
         m = _get_model(cur, model_id)
         if m["status"] == "active":
-            raise HTTPException(409, "Impossible de supprimer la version active : en activer une autre d'abord.")
+            raise HTTPException(409, "Cannot delete the active version: activate another one first.")
         cur.execute("SELECT 1 FROM topics.jobs WHERE model_id = %s AND status IN ('queued', 'running')", (model_id,))
         if cur.fetchone():
-            raise HTTPException(409, "Un job est en cours sur cette version : l'annuler d'abord.")
+            raise HTTPException(409, "A job is running on this version: cancel it first.")
         cur.execute("DELETE FROM topics.model_versions WHERE id = %s", (model_id,))
     runtime.invalidate(model_id)
     return Response(status_code=204)
@@ -265,15 +265,15 @@ class AssignBody(BaseModel):
 
 @app.post("/models/{model_id}/assign", status_code=202)
 def assign_model(model_id: int, body: AssignBody | None = None, user: dict = Depends(auth.require_admin)) -> dict:
-    """Rattache les repos au modèle : « missing » = ceux arrivés depuis ; « all » = tout recalculer."""
+    """Assigns repos to the model: "missing" = those that arrived since; "all" = recompute everything."""
     body = body or AssignBody()
     with db.conn_ctx() as conn, conn.cursor() as cur:
         m = _get_model(cur, model_id)
         if m["algorithm"] != "bertopic" or m["status"] in ("training", "failed"):
-            raise HTTPException(409, "Rattachement possible seulement sur une version BERTopic entraînée.")
+            raise HTTPException(409, "Assignment is only possible on a trained BERTopic version.")
         cur.execute("SELECT 1 FROM topics.jobs WHERE model_id = %s AND kind = 'assign' AND status IN ('queued', 'running')", (model_id,))
         if cur.fetchone():
-            raise HTTPException(409, "Un rattachement est déjà en file ou en cours pour cette version.")
+            raise HTTPException(409, "An assignment is already queued or running for this version.")
         return _enqueue(cur, "assign", model_id, {"mode": body.mode}, user["username"])
 
 
@@ -291,7 +291,7 @@ def evaluate_model(model_id: int, body: EvaluateBody | None = None, user: dict =
     with db.conn_ctx() as conn, conn.cursor() as cur:
         m = _get_model(cur, model_id)
         if m["status"] in ("training", "failed"):
-            raise HTTPException(409, "Évaluation possible seulement sur une version terminée.")
+            raise HTTPException(409, "Evaluation is only possible on a finished version.")
         return _enqueue(cur, "evaluate", model_id, body.model_dump(), user["username"])
 
 
@@ -304,7 +304,7 @@ def model_evaluations(model_id: int, limit: int = Query(20, ge=1, le=100), _=Dep
         return _rows(cur)
 
 
-# --- topics d'une version -----------------------------------------------------------------------------------------------
+# --- topics of a version -----------------------------------------------------------------------------------------------
 @app.get("/models/{model_id}/topics")
 def list_topics(model_id: int, q: str | None = Query(None, max_length=80), hidden: bool | None = None,
                 sort: Literal["size", "id"] = "size", limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
@@ -323,12 +323,12 @@ def list_topics(model_id: int, q: str | None = Query(None, max_length=80), hidde
 
 @app.get("/models/{model_id}/topics/{topic_id}")
 def get_topic(model_id: int, topic_id: int, sample: int = Query(10, ge=0, le=50), _=Depends(auth.read_access)) -> dict:
-    """Un topic et ses repos les plus représentatifs : de quoi décider de le masquer (spam, boilerplate...)."""
+    """A topic and its most representative repos: enough to decide whether to hide it (spam, boilerplate...)."""
     with db.conn_ctx() as conn, conn.cursor() as cur:
         cur.execute("SELECT topic_id, size, words, label, hidden FROM topics.topics WHERE model_id = %s AND topic_id = %s", (model_id, topic_id))
         rows = _rows(cur)
         if not rows:
-            raise HTTPException(404, "Topic introuvable.")
+            raise HTTPException(404, "Topic not found.")
         topic = rows[0]
         cur.execute("SELECT count(*) FROM topics.repo_assignments WHERE model_id = %s AND top_topic = %s", (model_id, topic_id))
         topic["n_assigned_repos"] = cur.fetchone()[0]
@@ -342,7 +342,7 @@ class TopicUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     topic_id: int
     hidden: bool | None = None
-    label: str | None = Field(None, max_length=120, description="Nom choisi à la main ; chaîne vide = revenir aux mots.")
+    label: str | None = Field(None, max_length=120, description="Hand-picked name; empty string = go back to the words.")
 
 
 class TopicsPatch(BaseModel):
@@ -352,7 +352,7 @@ class TopicsPatch(BaseModel):
 
 @app.patch("/models/{model_id}/topics")
 def patch_topics(model_id: int, body: TopicsPatch, _=Depends(auth.require_admin)) -> dict:
-    """Masque / démasque des topics (jamais proposés ensuite) et/ou les renomme. Effet immédiat, sans réentraînement."""
+    """Hides / unhides topics (never proposed afterwards) and/or renames them. Immediate effect, no retraining."""
     n = 0
     with db.conn_ctx() as conn, conn.cursor() as cur:
         _get_model(cur, model_id)
@@ -370,7 +370,7 @@ def patch_topics(model_id: int, body: TopicsPatch, _=Depends(auth.require_admin)
     return {"updated": n}
 
 
-# --- comparaison de deux versions ---------------------------------------------------------------------------------------
+# --- comparison of two versions ---------------------------------------------------------------------------------------
 def _nmi(M: np.ndarray) -> float:
     n = M.sum()
     if n == 0:
@@ -386,11 +386,11 @@ def _nmi(M: np.ndarray) -> float:
 
 @app.get("/models/{model_a}/compare/{model_b}")
 def compare_models(model_a: int, model_b: int, top: int = Query(15, ge=1, le=100), _=Depends(auth.read_access)) -> dict:
-    """Écart entre deux versions BERTopic sur les repos rattachés aux deux : accord (NMI), topics apparus et disparus."""
+    """Difference between two BERTopic versions on the repos assigned to both: agreement (NMI), topics that appeared and disappeared."""
     with db.conn_ctx() as conn, conn.cursor() as cur:
         ma, mb = _get_model(cur, model_a), _get_model(cur, model_b)
         if ma["algorithm"] != "bertopic" or mb["algorithm"] != "bertopic":
-            raise HTTPException(422, "Comparaison possible entre versions BERTopic seulement.")
+            raise HTTPException(422, "Comparison is only possible between BERTopic versions.")
         cur.execute("SELECT x.top_topic, y.top_topic, count(*) FROM topics.repo_assignments x JOIN topics.repo_assignments y USING (repository_id) "
                     "WHERE x.model_id = %s AND y.model_id = %s GROUP BY 1, 2", (model_a, model_b))
         cells = cur.fetchall()
@@ -399,7 +399,7 @@ def compare_models(model_a: int, model_b: int, top: int = Query(15, ge=1, le=100
             cur.execute("SELECT topic_id, words FROM topics.topics WHERE model_id = %s", (mid,))
             words[mid] = {t: w[:6] for t, w in cur.fetchall()}
     if not cells:
-        return {"n_common_repos": 0, "message": "Aucun repo rattaché aux deux versions."}
+        return {"n_common_repos": 0, "message": "No repo is assigned to both versions."}
     ia = {t: i for i, t in enumerate(sorted({c[0] for c in cells}))}
     ib = {t: i for i, t in enumerate(sorted({c[1] for c in cells}))}
     M = np.zeros((len(ia), len(ib)))
@@ -412,7 +412,7 @@ def compare_models(model_a: int, model_b: int, top: int = Query(15, ge=1, le=100
     new = [j for j in np.argsort(-M.sum(0)) if share_b[j] < 0.5][:top]
     return {
         "n_common_repos": int(M.sum()), "nmi": round(_nmi(M), 4),
-        "agreement_a_in_b": round(float(M.max(1).sum() / M.sum()), 4),      # part des repos de A qui restent groupés dans un même topic de B
+        "agreement_a_in_b": round(float(M.max(1).sum() / M.sum()), 4),      # share of A's repos that stay grouped in a single topic of B
         "agreement_b_in_a": round(float(M.max(0).sum() / M.sum()), 4),
         "topics_a_without_match": int((share_a < 0.5).sum()), "topics_b_without_match": int((share_b < 0.5).sum()),
         "disappeared": [{"topic_id": int(ra[i]), "size": int(M[i].sum()), "words": words[model_a].get(int(ra[i]), []), "best_match_share": round(float(share_a[i]), 3)} for i in gone],
@@ -439,7 +439,7 @@ def get_job(job_id: int, events: int = Query(50, ge=0, le=500), _=Depends(auth.r
         cur.execute(f"SELECT {JOB_COLS} FROM topics.jobs WHERE id = %s", (job_id,))
         rows = _rows(cur)
         if not rows:
-            raise HTTPException(404, "Job introuvable.")
+            raise HTTPException(404, "Job not found.")
         job = rows[0]
         cur.execute("SELECT id, at, level, message FROM (SELECT id, at, level, message FROM topics.job_events WHERE job_id = %s ORDER BY id DESC LIMIT %s) t ORDER BY id",
                     (job_id, events))
@@ -449,30 +449,30 @@ def get_job(job_id: int, events: int = Query(50, ge=0, le=500), _=Depends(auth.r
 
 @app.post("/jobs/{job_id}/cancel")
 def cancel_job(job_id: int, _=Depends(auth.require_admin)) -> dict:
-    """File d'attente : annulé tout de suite. En cours : le gestionnaire arrête le processus dans les secondes qui suivent."""
+    """Queued: cancelled immediately. Running: the manager stops the process within the next few seconds."""
     with db.conn_ctx() as conn, conn.cursor() as cur:
-        cur.execute("UPDATE topics.jobs SET status = 'cancelled', finished_at = now(), message = 'Annulé' WHERE id = %s AND status IN ('queued', 'running') "
+        cur.execute("UPDATE topics.jobs SET status = 'cancelled', finished_at = now(), message = 'Cancelled' WHERE id = %s AND status IN ('queued', 'running') "
                     "RETURNING kind, model_id, started_at", (job_id,))
         row = cur.fetchone()
         if row is None:
             cur.execute("SELECT status FROM topics.jobs WHERE id = %s", (job_id,))
             r = cur.fetchone()
-            raise HTTPException(404 if r is None else 409, "Job introuvable." if r is None else f"Job déjà {r[0]}.")
+            raise HTTPException(404 if r is None else 409, "Job not found." if r is None else f"Job already {r[0]}.")
         kind, model_id, started = row
-        if kind == "train" and started is None:                          # jamais démarré : on clôt la version tout de suite
-            cur.execute("UPDATE topics.model_versions SET status = 'failed', finished_at = now(), notes = COALESCE(notes || E'\\n', '') || 'Entraînement annulé.' "
+        if kind == "train" and started is None:                          # never started: the version is closed right away
+            cur.execute("UPDATE topics.model_versions SET status = 'failed', finished_at = now(), notes = COALESCE(notes || E'\\n', '') || 'Training cancelled.' "
                         "WHERE id = %s AND status = 'training'", (model_id,))
         cur.execute(f"SELECT {JOB_COLS} FROM topics.jobs WHERE id = %s", (job_id,))
         return _rows(cur)[0]
 
 
 # ------------------------------------------------------------------------------------------------------------------------
-# recommandations
+# recommendations
 # ------------------------------------------------------------------------------------------------------------------------
 def _resolve_model(conn, model_id: int | None):
     mid = model_id if model_id is not None else runtime.active_model_id(conn)
     if mid is None:
-        raise HTTPException(404, "Aucune version de modèle active.")
+        raise HTTPException(404, "No active model version.")
     try:
         return runtime.get_runtime(conn, mid)
     except LookupError as e:
@@ -500,18 +500,18 @@ def _payload(rt, prof, res, login) -> dict:
 @app.get("/recommendations/{login}")
 def recommendations(login: str, k: int = Query(15, ge=1, le=config.MAX_K), n_topics: int = Query(4, ge=1, le=8), min_p: float = Query(0.3, ge=0.0, le=1.0),
                     model_id: int | None = None, explain: bool = True, _=Depends(auth.read_access)) -> dict:
-    """Repos conseillés à un utilisateur GitHub déjà ingéré (profiles.*), selon la version active (ou `model_id`)."""
+    """Repos recommended to an already ingested GitHub user (profiles.*), according to the active version (or `model_id`)."""
     login = login.strip().lower()
     if not LOGIN_RE.match(login):
-        raise HTTPException(422, "Login GitHub invalide.")
+        raise HTTPException(422, "Invalid GitHub login.")
     with db.conn_ctx() as conn:
         rt = _resolve_model(conn, model_id)
         try:
             prof = rec.fetch_profile(conn, login)
         except rec.ProfileNotFound:
-            raise HTTPException(404, f"Profil « {login} » inconnu : demander sa synchronisation (analyzer, POST /profiles).") from None
+            raise HTTPException(404, f"Unknown profile '{login}': request its synchronization (analyzer, POST /profiles).") from None
         except rec.ProfileNotReady as e:
-            raise HTTPException(409, {"message": "Profil en attente de vectorisation : réessayer dans quelques minutes.", **e.info}) from None
+            raise HTTPException(409, {"message": "Profile awaiting vectorization: try again in a few minutes.", **e.info}) from None
         res = rec.recommend(conn, rt, prof, k, n_topics=n_topics, min_p=min_p, owner=login, explain=explain)
         _log_prediction(conn, rt, login, len(prof.ids), k, res["latency_ms"])
     return _payload(rt, prof, res, login)
@@ -519,7 +519,7 @@ def recommendations(login: str, k: int = Query(15, ge=1, le=config.MAX_K), n_top
 
 class AdHocRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    repositories: list[str] = Field(min_length=1, max_length=200, description="Noms complets `owner/repo`.")
+    repositories: list[str] = Field(min_length=1, max_length=200, description="Full names `owner/repo`.")
     k: int = Field(15, ge=1, le=config.MAX_K)
     n_topics: int = Field(4, ge=1, le=8)
     min_p: float = Field(0.3, ge=0.0, le=1.0)
@@ -528,7 +528,7 @@ class AdHocRequest(BaseModel):
 
 @app.post("/recommendations")
 def recommendations_adhoc(body: AdHocRequest, _=Depends(auth.read_access)) -> dict:
-    """Même chose à partir d'une liste de repos (sans profil GitHub) : pratique pour essayer un modèle."""
+    """Same thing from a list of repos (no GitHub profile): handy to try out a model."""
     with db.conn_ctx() as conn:
         rt = _resolve_model(conn, body.model_id)
         try:
@@ -540,7 +540,7 @@ def recommendations_adhoc(body: AdHocRequest, _=Depends(auth.read_access)) -> di
 
 
 # ------------------------------------------------------------------------------------------------------------------------
-# métriques de service
+# serving metrics
 # ------------------------------------------------------------------------------------------------------------------------
 @app.get("/metrics/serving")
 def serving_metrics(days: int = Query(7, ge=1, le=90), _=Depends(auth.read_access)) -> dict:
@@ -562,7 +562,7 @@ def serving_metrics(days: int = Query(7, ge=1, le=90), _=Depends(auth.read_acces
 
 @app.get("/metrics/overview")
 def overview(_=Depends(auth.read_access)) -> dict:
-    """Vue d'ensemble pour le panneau d'administration : corpus, couverture de la version active, versions, job en cours."""
+    """Overview for the admin panel: corpus, coverage of the active version, versions, current job."""
     with db.conn_ctx() as conn, conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM embedding.repo_embeddings")
         n_emb = cur.fetchone()[0]

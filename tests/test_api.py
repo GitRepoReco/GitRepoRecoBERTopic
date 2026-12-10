@@ -1,4 +1,4 @@
-"""API : accès, validation, droits de la base. Ne demande aucun entraînement."""
+"""API: access, validation, database privileges. Requires no training."""
 import psycopg2
 import pytest
 
@@ -50,7 +50,7 @@ def test_unknown_resources(client):
     assert client.get("/jobs/999999").status_code == 404
     assert client.post("/jobs/999999/cancel", headers=ADMIN).status_code == 404
     assert client.get("/recommendations/Bad Login").status_code == 422
-    assert client.get("/recommendations/alice").status_code == 404        # aucune version active pour l'instant... (voir test_pipeline pour la suite)
+    assert client.get("/recommendations/alice").status_code == 404        # no active version for now... (see test_pipeline for what follows)
 
 
 def test_topics_role_is_least_privilege(seeded):

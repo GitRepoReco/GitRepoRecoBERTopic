@@ -1,5 +1,5 @@
-"""Suivi d'un job : progression, étape, message et journal d'événements, écrits sur une connexion dédiée (autocommit)
-pour que le site voie l'avancement en direct, même pendant une longue transaction du job."""
+"""Tracking of a job: progress, step, message and event log, written on a dedicated connection (autocommit)
+so the website sees progress live, even during a long job transaction."""
 import logging
 import sys
 import threading
@@ -30,15 +30,15 @@ class JobLog:
             cur.execute("INSERT INTO topics.job_events (job_id, level, message) VALUES (%s, %s, %s)", (self.job_id, level, message[:4000]))
 
     def heartbeat(self, label: str, every: float = 30.0):
-        """Thread qui met à jour le message pendant une étape longue sans point d'étape (UMAP + HDBSCAN)."""
+        """Thread that updates the message during a long step with no checkpoints (UMAP + HDBSCAN)."""
         stop = threading.Event()
         t0 = time.time()
 
         def run():
             while not stop.wait(every):
                 try:
-                    self.progress(self._current(), message=f"{label} : en cours depuis {(time.time() - t0) / 60:.0f} min")
-                except Exception:      # le suivi ne doit jamais faire échouer l'entraînement
+                    self.progress(self._current(), message=f"{label}: running for {(time.time() - t0) / 60:.0f} min")
+                except Exception:      # tracking must never make the training fail
                     pass
 
         th = threading.Thread(target=run, daemon=True)

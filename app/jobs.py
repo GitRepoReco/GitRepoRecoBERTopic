@@ -1,9 +1,9 @@
-"""Gestionnaire de jobs : un seul job à la fois, chacun dans un processus à part (`python -m app.worker <id>`).
+"""Job manager: a single job at a time, each in its own process (`python -m app.worker <id>`).
 
-- l'état vit dans la base (topics.jobs) : il survit à un redémarrage ; au démarrage, un job « running » est déclaré échoué ;
-- un verrou consultatif PostgreSQL empêche deux instances du service de lancer des jobs en même temps ;
-- annulation : l'API passe le job à « cancelled », le gestionnaire arrête alors le processus (SIGTERM puis SIGKILL) ;
-- processus tué de l'extérieur (mémoire insuffisante, code -9) : détecté, job et modèle passés à « failed » avec une explication.
+- the state lives in the database (topics.jobs): it survives a restart; at startup, a "running" job is declared failed;
+- a PostgreSQL advisory lock prevents two instances of the service from launching jobs at the same time;
+- cancellation: the API sets the job to "cancelled", the manager then stops the process (SIGTERM then SIGKILL);
+- process killed from outside (out of memory, code -9): detected, job and model set to "failed" with an explanation.
 """
 import logging
 import os
@@ -38,7 +38,7 @@ class JobManager:
         self.enabled = False
         self._last_auto = 0.0
 
-    # --- cycle de vie ---------------------------------------------------------------------------------------------
+    # --- lifecycle ---------------------------------------------------------------------------------------------
     def start(self) -> bool:
         try:
             self._lock_conn = db.connect()
@@ -46,11 +46,11 @@ class JobManager:
             with self._lock_conn.cursor() as cur:
                 cur.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,))
                 self.enabled = bool(cur.fetchone()[0])
-        except Exception as e:                                           # base absente au démarrage : l'API reste utilisable, les jobs non
-            log.warning("gestionnaire de jobs désactivé : %s", e)
+        except Exception as e:                                           # database missing at startup: the API stays usable, jobs do not
+            log.warning("job manager disabled: %s", e)
             self.enabled = False
         if not self.enabled:
-            log.warning("gestionnaire de jobs inactif (verrou pris par une autre instance, ou base injoignable)")
+            log.warning("job manager inactive (lock held by another instance, or database unreachable)")
             return False
         self.recover()
         self._thread = threading.Thread(target=self._loop, name="job-manager", daemon=True)
@@ -71,25 +71,25 @@ class JobManager:
 
     def recover(self) -> None:
         with db.conn_ctx() as conn, conn.cursor() as cur:
-            cur.execute("UPDATE topics.jobs SET status = 'failed', message = 'Interrompu par un redémarrage du service', finished_at = now() "
+            cur.execute("UPDATE topics.jobs SET status = 'failed', message = 'Interrupted by a service restart', finished_at = now() "
                         "WHERE status = 'running' RETURNING id, kind, model_id")
             rows = cur.fetchall()
             for _, kind, model_id in rows:
                 if kind == "train":
                     cur.execute("UPDATE topics.model_versions SET status = 'failed', finished_at = now(), "
-                                "notes = COALESCE(notes || E'\\n', '') || 'Entraînement interrompu par un redémarrage du service.' "
+                                "notes = COALESCE(notes || E'\\n', '') || 'Training interrupted by a service restart.' "
                                 "WHERE id = %s AND status = 'training'", (model_id,))
         if rows:
-            log.warning("%d job(s) interrompu(s) par un redémarrage marqués échoués", len(rows))
+            log.warning("%d job(s) interrupted by a restart marked as failed", len(rows))
 
     def _loop(self) -> None:
         while not self._stop.wait(config.JOB_POLL_SECONDS):
             try:
                 self.tick()
             except Exception:
-                log.exception("erreur du gestionnaire de jobs")
+                log.exception("job manager error")
 
-    # --- une itération (testable) -----------------------------------------------------------------------------------
+    # --- one iteration (testable) -----------------------------------------------------------------------------------
     def tick(self) -> None:
         if self.proc is not None:
             self._watch()
@@ -115,10 +115,10 @@ class JobManager:
         try:
             self.proc = subprocess.Popen(self.cmd_factory(job["id"]), cwd=ROOT, env=env, start_new_session=True)
         except OSError as e:
-            self._fail(job, f"Impossible de lancer le processus : {e}")
+            self._fail(job, f"Unable to start the process: {e}")
             return
         self.job = job
-        log.info("job %s (%s) lancé, pid %s", job["id"], job["kind"], self.proc.pid)
+        log.info("job %s (%s) started, pid %s", job["id"], job["kind"], self.proc.pid)
 
     def _watch(self) -> None:
         job = self.job
@@ -150,14 +150,14 @@ class JobManager:
             cur.execute("SELECT status FROM topics.jobs WHERE id = %s", (job["id"],))
             row = cur.fetchone()
             status = row[0] if row else None
-            if status == "running":                                      # le processus a disparu sans conclure : tué, planté
-                why = {-9: "Processus tué par le système (mémoire insuffisante ?).", -15: "Processus interrompu."}.get(
-                    rc, f"Le processus s'est arrêté sans conclure (code {rc}).")
+            if status == "running":                                      # the process vanished without finishing: killed, crashed
+                why = {-9: "Process killed by the system (out of memory?).", -15: "Process interrupted."}.get(
+                    rc, f"The process stopped without finishing (code {rc}).")
                 cur.execute("UPDATE topics.jobs SET status = 'failed', message = %s, finished_at = now() WHERE id = %s", (why, job["id"]))
                 cur.execute("INSERT INTO topics.job_events (job_id, level, message) VALUES (%s, 'error', %s)", (job["id"], why))
                 status = "failed"
             if job["kind"] == "train" and status in ("failed", "cancelled"):
-                note = "Entraînement annulé." if status == "cancelled" else "Entraînement échoué."
+                note = "Training cancelled." if status == "cancelled" else "Training failed."
                 cur.execute("UPDATE topics.model_versions SET status = 'failed', finished_at = now(), notes = COALESCE(notes || E'\\n', '') || %s "
                             "WHERE id = %s AND status = 'training'", (note, job["model_id"]))
             if job["kind"] == "train" and status == "done":
@@ -165,14 +165,14 @@ class JobManager:
                 p = cur.fetchone()
                 if p and p[0].get("auto_evaluate", True):
                     cur.execute("INSERT INTO topics.jobs (kind, model_id, requested_by) VALUES ('evaluate', %s, 'auto')", (job["model_id"],))
-        log.info("job %s terminé : %s", job["id"], status)
+        log.info("job %s finished: %s", job["id"], status)
 
     def _fail(self, job: dict, message: str) -> None:
         with db.conn_ctx() as conn, conn.cursor() as cur:
             cur.execute("UPDATE topics.jobs SET status = 'failed', message = %s, finished_at = now() WHERE id = %s", (message, job["id"]))
         self._after_exit(job, rc=-1)
 
-    # --- rattachement automatique des nouveaux repos --------------------------------------------------------------------
+    # --- automatic assignment of new repos --------------------------------------------------------------------
     def _maybe_auto_assign(self) -> None:
         if config.AUTO_ASSIGN_MINUTES <= 0 or time.monotonic() - self._last_auto < config.AUTO_ASSIGN_MINUTES * 60:
             return
@@ -188,4 +188,4 @@ class JobManager:
             if assign.count_missing(conn, row[0]) > 0:
                 with conn.cursor() as cur:
                     cur.execute("INSERT INTO topics.jobs (kind, model_id, params, requested_by) VALUES ('assign', %s, '{\"mode\": \"missing\"}', 'auto')", (row[0],))
-                log.info("rattachement automatique mis en file pour le modèle %s", row[0])
+                log.info("automatic assignment queued for model %s", row[0])

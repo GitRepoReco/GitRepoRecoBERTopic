@@ -1,4 +1,4 @@
-"""Hyperparamètres d'un entraînement. Les bornes protègent le serveur (mémoire, durée) autant qu'elles guident l'utilisateur."""
+"""Hyperparameters of a training run. The bounds protect the server (memory, duration) as much as they guide the user."""
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -7,36 +7,36 @@ from pydantic import BaseModel, ConfigDict, Field
 class TrainParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # --- données ---
-    sample_size: int = Field(0, ge=0, le=2_000_000, description="Nombre de repos utilisés (0 = tout le corpus embeddé).")
+    # --- data ---
+    sample_size: int = Field(0, ge=0, le=2_000_000, description="Number of repos used (0 = the whole embedded corpus).")
     seed: int = Field(42, ge=0, le=2**31 - 1)
-    holdout_frac: float = Field(0.10, ge=0.0, le=0.3, description="Part mise de côté pour valider (transform sur des repos jamais vus).")
-    readme_chars: int = Field(1500, ge=0, le=4000, description="Début du README conservé après nettoyage.")
-    min_text_chars: int = Field(30, ge=0, le=1000, description="Texte minimal pour entrer dans le fit (sinon impossible à nommer).")
-    # --- granularité : les 3 réglages principaux ---
-    min_cluster_size: int = Field(30, ge=5, le=500, description="Plus petit = plus de topics, plus fins.")
-    min_samples: int = Field(3, ge=1, le=50, description="Plus petit = moins d'outliers, topics plus bruités.")
-    umap_neighbors: int = Field(15, ge=2, le=200, description="Plus petit = structure plus locale.")
-    cluster_selection: Literal["leaf", "eom"] = Field("leaf", description="leaf = fin ; eom = plus gros clusters.")
+    holdout_frac: float = Field(0.10, ge=0.0, le=0.3, description="Share set aside for validation (transform on repos never seen).")
+    readme_chars: int = Field(1500, ge=0, le=4000, description="Beginning of the README kept after cleaning.")
+    min_text_chars: int = Field(30, ge=0, le=1000, description="Minimum text length to enter the fit (otherwise it cannot be named).")
+    # --- granularity: the 3 main settings ---
+    min_cluster_size: int = Field(30, ge=5, le=500, description="Smaller = more, finer topics.")
+    min_samples: int = Field(3, ge=1, le=50, description="Smaller = fewer outliers, noisier topics.")
+    umap_neighbors: int = Field(15, ge=2, le=200, description="Smaller = more local structure.")
+    cluster_selection: Literal["leaf", "eom"] = Field("leaf", description="leaf = fine; eom = bigger clusters.")
     umap_dims: int = Field(5, ge=2, le=50)
-    # --- vocabulaire des topics ---
+    # --- topic vocabulary ---
     top_words: int = Field(10, ge=3, le=30)
     ngram_max: int = Field(2, ge=1, le=3)
     min_df: int = Field(5, ge=1, le=100)
     max_df: float = Field(0.3, gt=0.0, le=1.0)
-    max_features: int = Field(300_000, ge=1000, le=3_000_000, description="Plafond du vocabulaire (mots + bigrammes) de la matrice c-TF-IDF.")
-    # --- distribution par repo ---
-    temperature: float = Field(0.005, ge=0.0005, le=0.1, description="softmax(cos / T) : plus petit = distribution plus concentrée.")
-    # --- suites de l'entraînement ---
-    evaluate_holdout: bool = Field(True, description="Calcule la stabilité sur le hold-out (transform BERTopic : quelques minutes de plus).")
-    auto_evaluate: bool = Field(True, description="Lance l'évaluation de recommandation une fois le modèle entraîné et assigné.")
+    max_features: int = Field(300_000, ge=1000, le=3_000_000, description="Vocabulary cap (words + bigrams) of the c-TF-IDF matrix.")
+    # --- per-repo distribution ---
+    temperature: float = Field(0.005, ge=0.0005, le=0.1, description="softmax(cos / T): smaller = more concentrated distribution.")
+    # --- after training ---
+    evaluate_holdout: bool = Field(True, description="Computes stability on the hold-out (BERTopic transform: a few more minutes).")
+    auto_evaluate: bool = Field(True, description="Runs the recommendation evaluation once the model is trained and assigned.")
 
 
 DEFAULTS = TrainParams().model_dump()
 
 
 def schema() -> dict:
-    """Valeurs par défaut + bornes + descriptions, pour construire le formulaire côté site."""
+    """Defaults + bounds + descriptions, to build the form on the website side."""
     out = {}
     for name, f in TrainParams.model_fields.items():
         meta = {"default": f.default, "description": f.description}

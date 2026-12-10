@@ -1,4 +1,4 @@
-"""Tests sans base : métriques, paramètres, authentification (cache)."""
+"""Tests without a database: metrics, parameters, authentication (cache)."""
 import numpy as np
 import pytest
 
@@ -61,9 +61,9 @@ def test_auth_cache_and_negative_cache(monkeypatch):
     for _ in range(3):
         assert auth.authenticate("good")["role"] == "admin"
         assert auth.authenticate("bad") is None
-    assert calls == ["good", "bad"]                      # un seul appel par jeton tant que le cache est valide
+    assert calls == ["good", "bad"]                      # a single call per token as long as the cache is valid
     monkeypatch.setattr(config, "AUTH_CACHE_SECONDS", 0.0)
     auth.clear_cache()
     auth.authenticate("good"); auth.authenticate("good")
-    assert calls.count("good") == 3                      # cache désactivé : on rappelle l'analyzer
+    assert calls.count("good") == 3                      # cache disabled: the analyzer is called again
     auth.clear_cache()

@@ -1,7 +1,7 @@
 services:
   topics:
     image: ghcr.io/gitreporeco/gitreporecobertopic:${APP_TAG:-latest}
-    # build: .                      # pour construire en local plutôt que tirer l'image
+    # build: .                      # to build locally instead of pulling the image
     container_name: gitreporeco_topics
     restart: unless-stopped
 
@@ -10,7 +10,7 @@ services:
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_DB: ${POSTGRES_DB:-github_data}
       POSTGRES_USER: ${POSTGRES_USER:-github_topics}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?mot de passe du rôle github_topics (TOPICS_DB_PASSWORD de la stack Setup)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?password of the github_topics role (TOPICS_DB_PASSWORD of the Setup stack)}
       ANALYZER_URL: ${ANALYZER_URL:-https://analyzer.gitreporeco.duckdns.org}
       PUBLIC_READ: ${PUBLIC_READ:-true}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://gitreporeco.duckdns.org,http://gitreporeco.duckdns.org,http://localhost:4200}
@@ -20,8 +20,8 @@ services:
     ports:
       - "${TOPICS_PORT:-32003}:8000"
 
-    # Plafonds, pas des réservations : au repos le conteneur occupe quelques centaines de Mo ; un entraînement monte jusqu'à ces limites
-    # puis les rend à sa fin (processus à part). Si la mémoire dépasse 16 Go, le noyau tue le processus d'entraînement, pas l'API.
+    # Limits, not reservations: at rest the container uses a few hundred MB; a training run climbs up to these limits
+    # then gives them back when it ends (separate process). If memory exceeds 16 GB, the kernel kills the training process, not the API.
     mem_limit: 16g
     memswap_limit: 16g
     cpus: 4

@@ -1,6 +1,6 @@
-"""Entraînement BERTopic sur embeddings précalculés (embedding_model=None : UMAP -> HDBSCAN -> c-TF-IDF), puis centroïdes.
+"""BERTopic training on precomputed embeddings (embedding_model=None: UMAP -> HDBSCAN -> c-TF-IDF), then centroids.
 
-Tourne TOUJOURS dans un processus à part (app.worker) : à sa sortie, la mémoire et les cœurs sont rendus au système.
+ALWAYS runs in a separate process (app.worker): when it exits, memory and cores are given back to the system.
 """
 import json
 import resource
@@ -14,7 +14,7 @@ from ..params import TrainParams
 
 
 def peak_rss_mb() -> float:
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0      # Linux : ko
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0      # Linux: KB
 
 
 def _fit_bertopic(docs, X, p: TrainParams):
@@ -37,21 +37,21 @@ def _fit_bertopic(docs, X, p: TrainParams):
 
 
 def train(conn, job, model_id: int, p: TrainParams) -> dict:
-    """Entraîne, enregistre topics + centroïdes + métriques dans la base. Retourne les métriques."""
+    """Trains, then stores topics + centroids + metrics in the database. Returns the metrics."""
     t = {}
     t0 = time.time()
 
-    job.progress(0.01, "extraction", "Lecture des repos, embeddings et README")
+    job.progress(0.01, "extraction", "Reading repos, embeddings and READMEs")
     fp = data.fingerprint(conn)
     corpus = data.load_corpus(conn, p.sample_size, p.seed, p.readme_chars, p.min_text_chars,
                               on_progress=lambda f: job.progress(0.01 + 0.19 * f))
     t["extraction_s"] = round(time.time() - t0, 1)
     n = len(corpus.ids)
-    job.event(f"{n:,} repos extraits ({corpus.n_dropped_short:,} écartés : texte trop court) en {t['extraction_s']:.0f} s, pic mémoire {peak_rss_mb():.0f} Mo")
+    job.event(f"{n:,} repos extracted ({corpus.n_dropped_short:,} dropped: text too short) in {t['extraction_s']:.0f} s, peak memory {peak_rss_mb():.0f} MB")
     if n < 500:
-        raise RuntimeError(f"Corpus trop petit pour BERTopic ({n} repos).")
+        raise RuntimeError(f"Corpus too small for BERTopic ({n} repos).")
     if corpus.X.shape[1] != data.DIM:
-        raise RuntimeError(f"Dimension d'embedding inattendue : {corpus.X.shape[1]} (attendu {data.DIM}).")
+        raise RuntimeError(f"Unexpected embedding dimension: {corpus.X.shape[1]} (expected {data.DIM}).")
 
     rng = np.random.default_rng(p.seed)
     is_hold = np.zeros(n, bool)
@@ -64,7 +64,7 @@ def train(conn, job, model_id: int, p: TrainParams) -> dict:
     docs_hold = [corpus.docs[i] for i in hold_idx]
     tags_fit = [corpus.tags[i] for i in fit_idx]
 
-    job.progress(0.22, "fit", f"BERTopic sur {len(fit_idx):,} repos (UMAP, HDBSCAN, c-TF-IDF)")
+    job.progress(0.22, "fit", f"BERTopic on {len(fit_idx):,} repos (UMAP, HDBSCAN, c-TF-IDF)")
     t1 = time.time()
     with job.heartbeat("Fit BERTopic"):
         model, topics = _fit_bertopic(docs_fit, X_fit, p)
@@ -73,14 +73,14 @@ def train(conn, job, model_id: int, p: TrainParams) -> dict:
     real = info[info.Topic >= 0].sort_values("Topic")
     topic_ids = real.Topic.to_numpy()
     if len(topic_ids) == 0:
-        raise RuntimeError("Aucun topic trouvé : baisser min_cluster_size ou min_samples.")
+        raise RuntimeError("No topic found: lower min_cluster_size or min_samples.")
     if not (topic_ids == np.arange(len(topic_ids))).all():
-        raise RuntimeError("Numérotation des topics inattendue.")
+        raise RuntimeError("Unexpected topic numbering.")
     words = [[w for w, _ in model.get_topic(int(k))[:p.top_words]] for k in topic_ids]
     sizes = np.array([(topics == k).sum() for k in topic_ids])
-    job.event(f"{len(topic_ids)} topics, {(topics == -1).mean():.1%} d'outliers, fit en {t['fit_s'] / 60:.1f} min, pic mémoire {peak_rss_mb():.0f} Mo")
+    job.event(f"{len(topic_ids)} topics, {(topics == -1).mean():.1%} outliers, fit in {t['fit_s'] / 60:.1f} min, peak memory {peak_rss_mb():.0f} MB")
 
-    job.progress(0.78, "centroides", "Centroïdes et métriques")
+    job.progress(0.78, "centroids", "Centroids and metrics")
     cent = metrics.unit(np.vstack([X_fit[topics == k].mean(0) for k in topic_ids])).astype(np.float32)
 
     m = {"n_fit": int(len(fit_idx)), "n_holdout": int(len(hold_idx)), "n_dropped_short": int(corpus.n_dropped_short),
@@ -91,7 +91,7 @@ def train(conn, job, model_id: int, p: TrainParams) -> dict:
     m.update(metrics.distribution_quality(X_fit, topics, cent, p.temperature))
 
     if p.evaluate_holdout and len(hold_idx):
-        job.progress(0.82, "holdout", "Validation sur des repos jamais vus (transform)")
+        job.progress(0.82, "holdout", "Validation on repos never seen (transform)")
         t2 = time.time()
         with job.heartbeat("Validation hold-out"):
             topics_h, _ = model.transform(docs_hold, embeddings=X_hold)
@@ -109,7 +109,7 @@ def train(conn, job, model_id: int, p: TrainParams) -> dict:
     m["timing"] = t
     m["peak_rss_mb"] = round(peak_rss_mb())
 
-    job.progress(0.9, "enregistrement", "Écriture du modèle dans la base")
+    job.progress(0.9, "saving", "Writing the model to the database")
     _save(conn, model_id, words, sizes, cent, m, fp, n_fit=len(fit_idx))
     return m
 

@@ -13,7 +13,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./
-# BERTopic SANS ses dépendances : il tirerait torch et sentence-transformers (~6 Go) alors que les embeddings viennent de la base.
+# BERTopic WITHOUT its dependencies: it would pull in torch and sentence-transformers (~6 GB) while the embeddings come from the database.
 RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --no-deps bertopic==0.17.4
 
 RUN useradd --create-home --uid 10001 app && mkdir -p /tmp/numba_cache && chown app /tmp/numba_cache
@@ -22,7 +22,7 @@ USER app
 
 EXPOSE 8000
 
-# UN SEUL processus uvicorn (jamais --workers) : le gestionnaire de jobs vit dans ce processus et n'admet qu'une instance.
+# A SINGLE uvicorn process (never --workers): the job manager lives in this process and allows only one instance.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

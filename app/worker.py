@@ -1,7 +1,7 @@
-"""Processus d'un job (entraînement, rattachement ou évaluation) : `python -m app.worker <job_id>`.
+"""Process of a job (training, assignment or evaluation): `python -m app.worker <job_id>`.
 
-Lancé par le gestionnaire de jobs dans un PROCESSUS À PART : à sa sortie (succès, échec ou annulation) la mémoire et les cœurs
-sont rendus au système, et si la mémoire dépasse le plafond du conteneur c'est ce processus que le noyau tue, pas l'API.
+Started by the job manager in a SEPARATE PROCESS: when it exits (success, failure or cancellation) the memory and cores
+are given back to the system, and if memory exceeds the container limit it is this process the kernel kills, not the API.
 """
 import gc
 import json
@@ -32,11 +32,11 @@ def run(job_id: int) -> int:
             row = cur.fetchone()
         conn.commit()
         if row is None or row[3] != "running":
-            job.event(f"job {job_id} absent ou non démarré (statut {row[3] if row else None})", "error")
+            job.event(f"job {job_id} missing or not started (status {row[3] if row else None})", "error")
             return 2
         kind, model_id, jparams, _ = row
-        job.event(f"Démarrage ({kind}, modèle {model_id})")
-        message = "Terminé"
+        job.event(f"Starting ({kind}, model {model_id})")
+        message = "Done"
         if kind == "train":
             with conn.cursor() as cur:
                 cur.execute("SELECT params FROM topics.model_versions WHERE id = %s", (model_id,))
@@ -48,23 +48,23 @@ def run(job_id: int) -> int:
             with conn.cursor() as cur:
                 cur.execute("UPDATE topics.model_versions SET status = 'candidate', finished_at = now() WHERE id = %s AND status = 'training'", (model_id,))
             conn.commit()
-            message = f"{m['n_topics']} topics, {m['outlier_rate']:.1%} d'outliers, pic mémoire {m['peak_rss_mb']} Mo"
+            message = f"{m['n_topics']} topics, {m['outlier_rate']:.1%} outliers, peak memory {m['peak_rss_mb']} MB"
         elif kind == "assign":
             r = assign.assign(conn, model_id, jparams.get("mode", "missing"), job)
-            message = f"{r['assigned']:,} repos rattachés"
+            message = f"{r['assigned']:,} repos assigned"
         elif kind == "evaluate":
             from . import evaluation
             r = evaluation.evaluate(conn, job, model_id, jparams)
-            message = f"{r['n_profiles']} profil(s) évalué(s)"
+            message = f"{r['n_profiles']} profile(s) evaluated"
         else:
-            raise ValueError(f"type de job inconnu : {kind}")
+            raise ValueError(f"unknown job type: {kind}")
         with conn.cursor() as cur:
-            cur.execute("UPDATE topics.jobs SET status = 'done', progress = 1, step = 'termine', message = %s, finished_at = now() "
+            cur.execute("UPDATE topics.jobs SET status = 'done', progress = 1, step = 'done', message = %s, finished_at = now() "
                         "WHERE id = %s AND status = 'running'", (message, job_id))
         conn.commit()
         job.event(message)
         return 0
-    except BaseException as e:                                      # noqa : on veut aussi journaliser un KeyboardInterrupt / SystemExit
+    except BaseException as e:                                      # noqa: we also want to log a KeyboardInterrupt / SystemExit
         try:
             conn.rollback()
         except Exception:
@@ -77,7 +77,7 @@ def run(job_id: int) -> int:
                             (detail[:500], job_id))
                 cur.execute("UPDATE topics.model_versions SET status = 'failed', finished_at = now(), notes = COALESCE(notes || E'\\n', '') || %s "
                             "WHERE id = (SELECT model_id FROM topics.jobs WHERE id = %s AND kind = 'train') AND status = 'training'",
-                            (f"Échec : {detail[:300]}", job_id))
+                            (f"Failure: {detail[:300]}", job_id))
             conn.commit()
         except Exception:
             pass

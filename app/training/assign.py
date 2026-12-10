@@ -1,6 +1,6 @@
-"""Rattachement des repos à un modèle : distribution = softmax(cos / T) sur les centroïdes, on garde les TOP_K_TOPICS plus gros topics.
+"""Assignment of repos to a model: distribution = softmax(cos / T) over the centroids, keeping the TOP_K_TOPICS largest topics.
 
-Aucune dépendance à BERTopic ici : un produit matriciel et un softmax. C'est aussi ce que fait la prédiction.
+No BERTopic dependency here: a matrix product and a softmax. This is also what prediction does.
 """
 import json
 
@@ -12,21 +12,21 @@ from . import metrics
 
 
 def load_centroids(conn, model_id: int) -> tuple[np.ndarray, float]:
-    """(centroïdes K x 768 normalisés, température) d'un modèle BERTopic."""
+    """(normalized K x 768 centroids, temperature) of a BERTopic model."""
     with conn.cursor() as cur:
         cur.execute("SELECT params FROM topics.model_versions WHERE id = %s", (model_id,))
         row = cur.fetchone()
         if row is None:
-            raise LookupError(f"modèle {model_id} introuvable")
+            raise LookupError(f"model {model_id} not found")
         temperature = float(row[0].get("temperature", 0.005))
         cur.execute("SELECT topic_id, centroid::text FROM topics.topics WHERE model_id = %s ORDER BY topic_id", (model_id,))
         rows = cur.fetchall()
     conn.commit()
     if not rows:
-        raise LookupError(f"modèle {model_id} sans topics")
+        raise LookupError(f"model {model_id} has no topics")
     ids = [r[0] for r in rows]
     if ids != list(range(len(ids))):
-        raise RuntimeError("numérotation des topics inattendue")
+        raise RuntimeError("unexpected topic numbering")
     C = np.asarray([json.loads(r[1]) for r in rows], dtype=np.float32)
     return metrics.unit(C), temperature
 
@@ -41,7 +41,7 @@ def count_missing(conn, model_id: int) -> int:
 
 
 def assign(conn, model_id: int, mode: str = "missing", job=None, p0: float = 0.0, p1: float = 1.0) -> dict:
-    """mode='missing' : seulement les repos sans rattachement pour ce modèle ; mode='all' : on repart de zéro."""
+    """mode='missing': only repos without an assignment for this model; mode='all': start over from scratch."""
     C, T = load_centroids(conn, model_id)
     if mode == "all":
         with conn.cursor() as cur:
@@ -49,7 +49,7 @@ def assign(conn, model_id: int, mode: str = "missing", job=None, p0: float = 0.0
         conn.commit()
     total = count_missing(conn, model_id)
     if job:
-        job.event(f"Rattachement : {total:,} repos à classer (mode {mode})")
+        job.event(f"Assignment: {total:,} repos to classify (mode {mode})")
     done, last = 0, ""
     k_keep = min(config.TOP_K_TOPICS, C.shape[0])
     while True:
@@ -82,5 +82,5 @@ def assign(conn, model_id: int, mode: str = "missing", job=None, p0: float = 0.0
         conn.commit()
         done += len(rows)
         if job:
-            job.progress(p0 + (p1 - p0) * min(1.0, done / max(total, 1)), "rattachement", f"{done:,} / {total:,} repos rattachés")
+            job.progress(p0 + (p1 - p0) * min(1.0, done / max(total, 1)), "assignment", f"{done:,} / {total:,} repos assigned")
     return {"assigned": done, "mode": mode}

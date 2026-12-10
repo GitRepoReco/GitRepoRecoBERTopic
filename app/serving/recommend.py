@@ -1,8 +1,8 @@
-"""Recommandation de repos pour un profil GitHub (ses repos étoilés / possédés / suivis, déjà ingérés dans profiles.*).
+"""Repo recommendation for a GitHub profile (its starred / owned / followed repos, already ingested into profiles.*).
 
-BERTopic : distribution de l'utilisateur = moyenne pondérée des distributions de ses repos ; on répartit les places entre ses
-principaux centres d'intérêt (poids), puis, dans chaque topic, on classe par similarité d'embedding avec le centre du profil.
-Baseline kNN : les repos les plus proches (cosinus) du centre du profil, sans notion de topic.
+BERTopic: the user's distribution = weighted mean of the distributions of their repos; slots are shared between their
+main interests (weights), then, within each topic, repos are ranked by embedding similarity to the profile center.
+kNN baseline: the repos closest (cosine) to the profile center, with no notion of topic.
 """
 import time
 from dataclasses import dataclass, field
@@ -29,7 +29,7 @@ class ProfileNotFound(LookupError):
 
 
 class ProfileNotReady(RuntimeError):
-    """Profil connu mais aucun de ses repos n'a encore d'embedding (l'encodeur n'est pas passé)."""
+    """Known profile but none of its repos has an embedding yet (the encoder has not run)."""
     def __init__(self, msg, info):
         super().__init__(msg)
         self.info = info
@@ -38,12 +38,12 @@ class ProfileNotReady(RuntimeError):
 @dataclass
 class ProfileData:
     login: str | None
-    ids: list = field(default_factory=list)          # repos AVEC embedding (ceux qui servent au calcul)
+    ids: list = field(default_factory=list)          # repos WITH an embedding (the ones used for the computation)
     names: list = field(default_factory=list)
     X: np.ndarray | None = None
     weights: np.ndarray | None = None
     relations: list = field(default_factory=list)
-    all_ids: set = field(default_factory=set)        # tous les repos du profil (à ne jamais recommander), embeddés ou non
+    all_ids: set = field(default_factory=set)        # all the profile's repos (never to be recommended), embedded or not
     n_total: int = 0
 
     @property
@@ -88,14 +88,14 @@ def fetch_profile(conn, login: str) -> ProfileData:
         p.ids.append(rid); p.names.append(name); p.relations.append(list(rels))
         vecs.append(emb); w.append(max(config.RELATION_WEIGHTS.get(r, 0.5) for r in rels))
     if not p.ids:
-        raise ProfileNotReady("Aucun repo de ce profil n'a encore d'embedding.", {"n_repos": p.n_total, "n_embedded": 0})
+        raise ProfileNotReady("None of this profile's repos has an embedding yet.", {"n_repos": p.n_total, "n_embedded": 0})
     p.X = np.asarray(vecs, dtype=np.float32)
     p.weights = np.asarray(w, dtype=np.float64)
     return p
 
 
 def profile_from_names(conn, full_names: list[str]) -> ProfileData:
-    """Profil ad hoc à partir de noms `owner/repo` (même poids pour tous)."""
+    """Ad hoc profile built from `owner/repo` names (same weight for all)."""
     with conn.cursor() as cur:
         cur.execute("SELECT r.id, r.full_name, e.embedding::real[] FROM github.repositories r "
                     "LEFT JOIN embedding.repo_embeddings e ON e.repository_id = r.id WHERE lower(r.full_name) = ANY(%s)",
@@ -109,7 +109,7 @@ def profile_from_names(conn, full_names: list[str]) -> ProfileData:
             continue
         p.ids.append(rid); p.names.append(name); p.relations.append([]); vecs.append(emb)
     if not p.ids:
-        raise ProfileNotReady("Aucun de ces repos n'est connu avec un embedding.", {"n_repos": len(rows), "n_embedded": 0})
+        raise ProfileNotReady("None of these repos is known with an embedding.", {"n_repos": len(rows), "n_embedded": 0})
     p.X = np.asarray(vecs, dtype=np.float32)
     p.weights = np.ones(len(p.ids))
     return p
@@ -126,7 +126,7 @@ def profile_distribution(rt: Runtime, prof: ProfileData) -> np.ndarray:
 
 
 def interests(rt: Runtime, d: np.ndarray, n: int) -> list[dict]:
-    """Principaux centres d'intérêt visibles (topics masqués exclus), poids renormalisés."""
+    """Main visible interests (hidden topics excluded), weights renormalized."""
     dv = np.where(rt.hidden, 0.0, d)
     if dv.sum() <= 0:
         return []
@@ -173,14 +173,14 @@ def recommend_bertopic(conn, rt: Runtime, prof: ProfileData, k: int = 15, n_topi
     pools = [_bertopic_candidates(conn, rt, i["topic_id"], c, min_p, k + 5, exclude, filters, owner) for i in ints]
     chosen, seen = [[] for _ in ints], set()
     total = 0
-    for j, (pool, n) in enumerate(zip(pools, slots)):                  # 1er passage : les places de chaque intérêt
+    for j, (pool, n) in enumerate(zip(pools, slots)):                  # 1st pass: the slots of each interest
         for it in pool:
             if len(chosen[j]) >= n or total >= k:
                 break
             if it["id"] in seen:
                 continue
             chosen[j].append(it); seen.add(it["id"]); total += 1
-    if total < k:                                                      # 2e passage : places restantes aux meilleurs candidats non retenus
+    if total < k:                                                      # 2nd pass: remaining slots go to the best candidates not yet chosen
         rest = sorted((dict(it, _j=j) for j, pool in enumerate(pools) for it in pool if it["id"] not in seen), key=lambda x: -x["score"])
         for it in rest:
             if total >= k:
@@ -189,7 +189,7 @@ def recommend_bertopic(conn, rt: Runtime, prof: ProfileData, k: int = 15, n_topi
                 continue
             chosen[it.pop("_j")].append(it); seen.add(it["id"]); total += 1
     items = []
-    for r in range(max((len(c_) for c_ in chosen), default=0)):         # entrelacement : le haut de la liste couvre tous les intérêts
+    for r in range(max((len(c_) for c_ in chosen), default=0)):         # interleaving: the top of the list covers all interests
         for j, lst in enumerate(chosen):
             if r < len(lst):
                 items.append({**lst[r], "interest": {"topic_id": ints[j]["topic_id"], "label": ints[j]["label"], "weight": ints[j]["weight"]}})
@@ -211,7 +211,7 @@ def recommend_knn(conn, prof: ProfileData, k: int = 15, exclude: set | None = No
 
 
 def add_similar_to(conn, prof: ProfileData, items: list[dict]) -> None:
-    """Pour chaque repo recommandé : le repo du profil dont il est le plus proche (« parce que vous suivez X »)."""
+    """For each recommended repo: the profile repo it is closest to ("because you follow X")."""
     if not items:
         return
     with conn.cursor() as cur:

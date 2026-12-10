@@ -1,7 +1,7 @@
-"""Modèle chargé pour servir des prédictions : centroïdes (K x 768 = ~2 Mo pour 714 topics), température, mots, topics masqués.
+"""Model loaded to serve predictions: centroids (K x 768 = ~2 MB for 714 topics), temperature, words, hidden topics.
 
-Pas de BERTopic, d'UMAP ni de HDBSCAN ici : seulement numpy. Le cache garde au plus 2 modèles ; les réglages éditables (topics
-masqués, labels) sont relus au plus toutes les 60 s, ou tout de suite quand l'API les modifie.
+No BERTopic, UMAP or HDBSCAN here: only numpy. The cache keeps at most 2 models; editable settings (hidden
+topics, labels) are re-read at most every 60 s, or immediately when the API changes them.
 """
 import threading
 import time
@@ -32,12 +32,12 @@ def _load(conn, model_id: int) -> Runtime:
         row = cur.fetchone()
     conn.commit()
     if row is None:
-        raise LookupError(f"modèle {model_id} introuvable")
+        raise LookupError(f"model {model_id} not found")
     name, algorithm, params, status = row
     if algorithm == "knn_embedding":
         return Runtime(model_id, name, algorithm, params, None, None, [], [], np.zeros(0, bool))
     if status in ("training", "failed"):
-        raise ValueError(f"modèle {model_id} non utilisable (statut {status})")
+        raise ValueError(f"model {model_id} not usable (status {status})")
     C, T = assign.load_centroids(conn, model_id)
     with conn.cursor() as cur:
         cur.execute("SELECT topic_id, words, label, hidden FROM topics.topics WHERE model_id = %s ORDER BY topic_id", (model_id,))

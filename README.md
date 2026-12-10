@@ -1,125 +1,125 @@
 # GitRepoRecoBERTopic
 
-Service MLOps de **topics** pour GitRepoReco : entraîne des modèles BERTopic sur les embeddings du corpus, gère leurs **versions**,
-expose leurs **métriques** et **conseille des repos** à un utilisateur GitHub à partir de ses repos étoilés / possédés / suivis.
+MLOps **topics** service for GitRepoReco: trains BERTopic models on the corpus embeddings, manages their **versions**,
+exposes their **metrics** and **recommends repos** to a GitHub user based on their starred / owned / followed repos.
 
 ```
-site (Angular) ──► GitRepoRecoBERTopic (FastAPI, :32003) ──► PostgreSQL (rôle github_topics)
-                        │   ▲                                  lecture : github, embedding, profiles
-   jeton du site ──►    │   └── GET /auth/me ──► analyzer      écriture : topics (versions, topics, centroïdes, rattachements...)
-                        └── 1 processus par entraînement (python -m app.worker)
+website (Angular) ──► GitRepoRecoBERTopic (FastAPI, :32003) ──► PostgreSQL (role github_topics)
+                        │   ▲                                  read: github, embedding, profiles
+   website token ──►    │   └── GET /auth/me ──► analyzer      write: topics (versions, topics, centroids, assignments...)
+                        └── 1 process per training run (python -m app.worker)
 ```
 
-## Principes
+## Principles
 
-- **Les embeddings viennent de la base** (multilingual-e5-base, 768 dim, remplis par l'encodeur) : le service n'a ni torch ni modèle de langue.
-  BERTopic est installé sans ses dépendances ; l'image reste sous 1 Go au lieu de ~6 Go.
-- **Distribution par repo** = `softmax(cos(embedding, centroïde_k) / T)`. Un produit matriciel et un softmax : identique pour un repo du
-  corpus, un repo jamais vu ou un profil. (Les probabilités natives de BERTopic passent par UMAP et ne sont pas comparables entre repos du
-  fit et repos neufs : voir le notebook d'exploration.)
-- **Artefacts en base** : par version, les topics (mots, taille, label, masqué), les **centroïdes** (`vector(768)`), les hyperparamètres
-  exacts, l'empreinte des données, les métriques. C'est tout ce dont la prédiction a besoin ; le pickle BERTopic n'est pas conservé (inutile pour
-  servir ; une version se rejoue avec ses hyperparamètres, la graine et les mêmes données).
-- **Rattachement** : pour chaque repo, ses 20 topics principaux (`topics.repo_topics`, probabilité ≥ 0,001) et un résumé (`repo_assignments`).
-  Les nouveaux repos sont rattachés automatiquement (toutes les `AUTO_ASSIGN_MINUTES`) à la version active.
+- **Embeddings come from the database** (multilingual-e5-base, 768 dim, filled by the encoder): the service has neither torch nor a language model.
+  BERTopic is installed without its dependencies; the image stays under 1 GB instead of ~6 GB.
+- **Per-repo distribution** = `softmax(cos(embedding, centroid_k) / T)`. A matrix product and a softmax: identical for a corpus repo,
+  a repo never seen before or a profile. (BERTopic's native probabilities go through UMAP and are not comparable between fit
+  repos and new repos: see the exploration notebook.)
+- **Artifacts in the database**: per version, the topics (words, size, label, hidden), the **centroids** (`vector(768)`), the exact
+  hyperparameters, the data fingerprint, the metrics. That is everything prediction needs; the BERTopic pickle is not kept (useless for
+  serving; a version can be replayed with its hyperparameters, the seed and the same data).
+- **Assignment**: for each repo, its 20 main topics (`topics.repo_topics`, probability ≥ 0.001) and a summary (`repo_assignments`).
+  New repos are assigned automatically (every `AUTO_ASSIGN_MINUTES`) to the active version.
 
-## Ressources et isolation
+## Resources and isolation
 
 | | |
 |---|---|
-| Conteneur | plafonds **16 Go / 4 cœurs** (`docker-compose.yml`), pas des réservations : au repos, quelques centaines de Mo |
-| Entraînement | **un processus par job** (`python -m app.worker <job>`) : à sa fin (succès, échec, annulation) la mémoire et les cœurs sont rendus |
-| Dépassement mémoire | le processus d'entraînement a `oom_score_adj=1000` : c'est lui que le noyau tue, pas l'API ; le job passe à `failed` avec l'explication |
-| Cœurs | `TRAIN_CPUS` (4) pour BLAS / numba pendant un entraînement ou une évaluation, `ASSIGN_CPUS` (2) pour un rattachement |
-| Concurrence | un seul job à la fois (file d'attente) ; verrou consultatif PostgreSQL : une seule instance du service exécute des jobs |
-| Prédiction | processus de l'API, centroïdes en mémoire (~2 Mo) + quelques requêtes SQL ; pas de GPU nulle part |
-| Mesure | chaque entraînement enregistre durée par étape et **pic mémoire** (`metrics.peak_rss_mb`) : on resserre les plafonds avec des chiffres réels |
+| Container | limits of **16 GB / 4 cores** (`docker-compose.yml`), not reservations: at rest, a few hundred MB |
+| Training | **one process per job** (`python -m app.worker <job>`): when it ends (success, failure, cancellation) memory and cores are given back |
+| Memory overrun | the training process has `oom_score_adj=1000`: it is the one the kernel kills, not the API; the job goes to `failed` with an explanation |
+| Cores | `TRAIN_CPUS` (4) for BLAS / numba during a training or an evaluation, `ASSIGN_CPUS` (2) for an assignment |
+| Concurrency | a single job at a time (queue); PostgreSQL advisory lock: only one instance of the service runs jobs |
+| Prediction | API process, centroids in memory (~2 MB) + a few SQL queries; no GPU anywhere |
+| Measurement | each training records duration per step and **peak memory** (`metrics.peak_rss_mb`): limits are tightened using real figures |
 
-Ne jamais lancer uvicorn avec `--workers` : le gestionnaire de jobs vit dans le processus de l'API.
+Never start uvicorn with `--workers`: the job manager lives in the API process.
 
-## Premier démarrage
+## First start
 
-1. **Setup** déployé (schéma `topics` + rôle `github_topics`, variables `TOPICS_DB_USER` / `TOPICS_DB_PASSWORD`).
-2. Stack Portainer avec `docker-compose.yml` : variable obligatoire `POSTGRES_PASSWORD` (= `TOPICS_DB_PASSWORD`). Tag git `vX.Y.Z` → le workflow
-   construit et pousse l'image sur ghcr.io. Domaine `topics.gitreporeco.duckdns.org` → port 32003.
-3. Avec un compte **admin** de l'analyzer (jeton de `POST /auth/login`), sur `/docs` (bouton *Authorize*) ou en `curl` :
+1. **Setup** deployed (schema `topics` + role `github_topics`, variables `TOPICS_DB_USER` / `TOPICS_DB_PASSWORD`).
+2. Portainer stack with `docker-compose.yml`: mandatory variable `POSTGRES_PASSWORD` (= `TOPICS_DB_PASSWORD`). Git tag `vX.Y.Z` → the workflow
+   builds and pushes the image to ghcr.io. Domain `topics.gitreporeco.duckdns.org` → port 32003.
+3. With an analyzer **admin** account (token from `POST /auth/login`), on `/docs` (*Authorize* button) or with `curl`:
    ```bash
-   # a. entraîner la première version : les valeurs par défaut sont celles du run validé (714 topics sur le corpus entier)
+   # a. train the first version: the defaults are those of the validated run (714 topics on the whole corpus)
    curl -X POST https://topics.gitreporeco.duckdns.org/models -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
         -d '{"name": "bertopic-v1"}'
-   # b. suivre : GET /jobs/<id> (progression, étape, journal) ; à la fin la version est « candidate » et tous les repos sont rattachés
-   # c. regarder les métriques et les topics (GET /models/<id>, /models/<id>/topics), masquer le spam (PATCH /models/<id>/topics)
-   # d. mettre en service
+   # b. follow: GET /jobs/<id> (progress, step, log); at the end the version is "candidate" and all repos are assigned
+   # c. look at the metrics and topics (GET /models/<id>, /models/<id>/topics), hide the spam (PATCH /models/<id>/topics)
+   # d. put into service
    curl -X POST https://topics.gitreporeco.duckdns.org/models/1/activate -H "Authorization: Bearer $TOKEN"
    ```
-4. `GET /recommendations/<login>` pour un profil déjà synchronisé (analyzer `POST /profiles`).
+4. `GET /recommendations/<login>` for an already synchronized profile (analyzer `POST /profiles`).
 
 ## API
 
-Lectures libres (`PUBLIC_READ=true`) ou n'importe quel compte ; actions = **admin**. Jeton : `Authorization: Bearer …` (celui de l'analyzer).
+Open reads (`PUBLIC_READ=true`) or any account; actions = **admin**. Token: `Authorization: Bearer …` (the analyzer's).
 
 | | |
 |---|---|
-| `GET /health`, `/version` | état (base, gestionnaire de jobs, version active, job en cours) |
-| `GET /params` | hyperparamètres d'entraînement : défauts, bornes, descriptions (pour le formulaire du site) |
-| `GET /models` · `GET /models/{id}` | versions ; détail = hyperparamètres, métriques, dernière évaluation, derniers jobs, nombre de repos rattachés |
-| `POST /models` 🔒 | nouvelle version : `{name, algorithm: "bertopic"\|"knn_embedding", params, from_model_id, notes}` → met un entraînement en file (202) |
-| `PATCH /models/{id}` 🔒 · `DELETE` 🔒 | renommer / supprimer (pas la version active, pas pendant un job) |
-| `POST /models/{id}/activate` 🔒 · `/archive` 🔒 | mise en service (l'ancienne est archivée ; retour arrière = réactiver) |
-| `POST /models/{id}/assign` 🔒 | rattacher les repos arrivés depuis (`missing`) ou tout recalculer (`all`) |
-| `POST /models/{id}/evaluate` 🔒 · `GET /models/{id}/evaluations` | évaluation de recommandation hors ligne |
-| `GET /models/{a}/compare/{b}` | écart entre deux versions : NMI, accord, topics apparus / disparus |
-| `GET /models/{id}/topics` · `/topics/{t}` | liste (recherche, tri, pagination) ; détail avec repos les plus représentatifs |
-| `PATCH /models/{id}/topics` 🔒 | masquer / démasquer, renommer des topics (effet immédiat, sans réentraînement) |
-| `GET /jobs` · `/jobs/{id}` · `POST /jobs/{id}/cancel` 🔒 | suivi (progression, étape, journal) et annulation (le processus est arrêté) |
-| `GET /recommendations/{login}` | repos conseillés (`k`, `n_topics`, `min_p`, `model_id`) ; journalisé dans `prediction_log` |
-| `POST /recommendations` | idem à partir d'une liste `owner/repo` (essayer un modèle sans profil) |
-| `GET /metrics/serving` · `/metrics/overview` | appels, latence p50/p95 par version ; corpus, couverture, jobs en cours |
+| `GET /health`, `/version` | state (database, job manager, active version, current job) |
+| `GET /params` | training hyperparameters: defaults, bounds, descriptions (for the website form) |
+| `GET /models` · `GET /models/{id}` | versions; detail = hyperparameters, metrics, last evaluation, last jobs, number of assigned repos |
+| `POST /models` 🔒 | new version: `{name, algorithm: "bertopic"\|"knn_embedding", params, from_model_id, notes}` → queues a training run (202) |
+| `PATCH /models/{id}` 🔒 · `DELETE` 🔒 | rename / delete (not the active version, not during a job) |
+| `POST /models/{id}/activate` 🔒 · `/archive` 🔒 | put into service (the previous one is archived; rolling back = reactivating it) |
+| `POST /models/{id}/assign` 🔒 | assign the repos that arrived since (`missing`) or recompute everything (`all`) |
+| `POST /models/{id}/evaluate` 🔒 · `GET /models/{id}/evaluations` | offline recommendation evaluation |
+| `GET /models/{a}/compare/{b}` | difference between two versions: NMI, agreement, topics that appeared / disappeared |
+| `GET /models/{id}/topics` · `/topics/{t}` | list (search, sort, pagination); detail with the most representative repos |
+| `PATCH /models/{id}/topics` 🔒 | hide / unhide, rename topics (immediate effect, no retraining) |
+| `GET /jobs` · `/jobs/{id}` · `POST /jobs/{id}/cancel` 🔒 | tracking (progress, step, log) and cancellation (the process is stopped) |
+| `GET /recommendations/{login}` | recommended repos (`k`, `n_topics`, `min_p`, `model_id`); logged in `prediction_log` |
+| `POST /recommendations` | same from a list of `owner/repo` (try a model without a profile) |
+| `GET /metrics/serving` · `/metrics/overview` | calls, p50/p95 latency per version; corpus, coverage, running jobs |
 
-### Recommandation
+### Recommendation
 
-Profil = ses repos **avec embedding** (poids : possédé 1, étoilé 0,8, suivi 0,5). Sa distribution est la moyenne pondérée de celles de ses
-repos ; les topics masqués sont écartés. Les `k` places sont réparties entre ses `n_topics` principaux centres d'intérêt selon leur poids ;
-dans chaque topic, classement par similarité d'embedding avec le centre du profil ; la liste est entrelacée (le haut couvre tous les
-intérêts). Sont exclus : repos du profil, repos de l'utilisateur, forks, archivés, désactivés. Chaque repo porte son intérêt et le repo du
-profil dont il est le plus proche (`similar_to`). Réponses : `409` si les repos du profil ne sont pas encore vectorisés, `404` profil inconnu.
+Profile = its repos **with an embedding** (weight: owned 1, starred 0.8, followed 0.5). Its distribution is the weighted mean of those of its
+repos; hidden topics are dropped. The `k` slots are shared between its `n_topics` main interests according to their weight;
+within each topic, ranking by embedding similarity to the profile center; the list is interleaved (the top covers all
+interests). Excluded: the profile's repos, the user's repos, forks, archived, disabled. Each repo carries its interest and the profile
+repo it is closest to (`similar_to`). Responses: `409` if the profile's repos are not yet vectorized, `404` unknown profile.
 
-La version `knn_embedding` (baseline) recommande les plus proches voisins du centre du profil, sans topics. Elle sert de référence
-(`?model_id=`) ; sans index vectoriel sur `embedding.repo_embeddings` c'est un parcours complet (~1 s) : à ne pas activer en production.
+The `knn_embedding` version (baseline) recommends the nearest neighbors of the profile center, without topics. It serves as a reference
+(`?model_id=`); without a vector index on `embedding.repo_embeddings` it is a full scan (~1 s): do not activate it in production.
 
-## Métriques
+## Metrics
 
-- **Intrinsèques** (à chaque entraînement) : nombre de topics, taux d'outliers, tailles (min / médiane / max), diversité des mots, **cohérence NPMI**,
-  similarité au centroïde (membres / outliers), netteté des distributions (proba du topic principal, entropie, topics > 5 %), **stabilité sur
-  hold-out** (taux d'outliers, accord `transform` BERTopic / distribution), accord avec les topics GitHub (homogénéité, complétude, V-measure),
-  durée par étape, pic mémoire.
-- **Entre versions** : `GET /models/{a}/compare/{b}`.
-- **Recommandation hors ligne** (`evaluate`) : on cache 25 % des repos de chaque profil, on recommande avec le reste ; hit-rate, recall et NDCG @5/10/20
-  contre les références kNN et popularité, couverture, diversité intra-liste, popularité médiane des recommandations. **Indicatif tant que peu de
-  profils sont ingérés** (le champ `caveat` le dit) : ce qui compte est la comparaison entre versions à profils identiques.
-- **Service** : appels, latence, profils distincts par version (`/metrics/serving`).
+- **Intrinsic** (at each training): number of topics, outlier rate, sizes (min / median / max), word diversity, **NPMI coherence**,
+  similarity to the centroid (members / outliers), sharpness of the distributions (probability of the main topic, entropy, topics > 5%), **stability on
+  hold-out** (outlier rate, agreement `transform` BERTopic / distribution), agreement with GitHub topics (homogeneity, completeness, V-measure),
+  duration per step, peak memory.
+- **Between versions**: `GET /models/{a}/compare/{b}`.
+- **Offline recommendation** (`evaluate`): 25% of each profile's repos are hidden, recommendations are made with the rest; hit-rate, recall and NDCG @5/10/20
+  against the kNN and popularity baselines, coverage, intra-list diversity, median popularity of the recommendations. **Only indicative while few
+  profiles are ingested** (the `caveat` field says so): what matters is the comparison between versions on identical profiles.
+- **Serving**: calls, latency, distinct profiles per version (`/metrics/serving`).
 
-## Hyperparamètres
+## Hyperparameters
 
-`GET /params` donne la liste. Les trois qui règlent la granularité : `min_cluster_size` (plus petit = plus de topics), `min_samples` (plus petit = moins
-d'outliers), `umap_neighbors` (plus petit = plus local). `temperature` règle la netteté des distributions. Valeurs par défaut = run validé sur le corpus
-entier (714 topics, 60 % d'outliers qui reçoivent quand même une distribution fiable). `max_features` borne la matrice c-TF-IDF (le pic mémoire vient surtout
-du comptage des bigrammes avant ce plafond).
+`GET /params` gives the list. The three that set the granularity: `min_cluster_size` (smaller = more topics), `min_samples` (smaller = fewer
+outliers), `umap_neighbors` (smaller = more local). `temperature` sets the sharpness of the distributions. Default values = run validated on the whole
+corpus (714 topics, 60% outliers which still receive a reliable distribution). `max_features` bounds the c-TF-IDF matrix (the memory peak mostly comes
+from counting bigrams before this cap).
 
 ## Tests
 
 ```bash
 pip install -r requirements-dev.txt
-pytest tests/test_units.py                                  # sans base
-# avec une base de test construite par GitRepoSetup (schémas + rôle github_topics, mot de passe « tp ») :
-TOPICS_TEST_DB=1 TEST_PG_PORT=55432 pytest                  # 32 tests, ~70 s : entraînement réel en sous-processus
+pytest tests/test_units.py                                  # no database
+# with a test database built by GitRepoSetup (schemas + github_topics role, password "tp"):
+TOPICS_TEST_DB=1 TEST_PG_PORT=55432 pytest                  # 32 tests, ~70 s: real training in a subprocess
 ```
 
-Les tests de base utilisent des données synthétiques (`SV_*`, 20 thèmes) et simulent l'analyzer.
+The database tests use synthetic data (`SV_*`, 20 themes) and simulate the analyzer.
 
-## Limites connues
+## Known limitations
 
-- Une seule instance du service (le verrou consultatif protège d'un second démarrage accidentel).
-- Cache d'authentification de 30 s : un compte retiré ou un rôle changé prend effet avec ce délai.
-- Les recommandations ne portent que sur les repos déjà rattachés à la version active ; un profil fraîchement ingéré doit attendre l'encodeur (409 d'ici là).
-- Pas de limitation de débit sur les routes publiques (chaque appel est léger : quelques requêtes SQL).
+- A single instance of the service (the advisory lock protects against an accidental second start).
+- 30 s authentication cache: a removed account or a changed role takes effect after that delay.
+- Recommendations only cover repos already assigned to the active version; a freshly ingested profile has to wait for the encoder (409 until then).
+- No rate limiting on public routes (each call is light: a few SQL queries).

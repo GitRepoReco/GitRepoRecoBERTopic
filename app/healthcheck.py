@@ -1,4 +1,4 @@
-"""Healthcheck du conteneur : /health doit répondre 200 (base joignable)."""
+"""Container healthcheck: /health must answer 200 (database reachable)."""
 import os
 import sys
 import urllib.request

@@ -1,4 +1,4 @@
-"""Configuration du service : tout vient de variables d'environnement (voir .env.example)."""
+"""Service configuration: everything comes from environment variables (see .env.example)."""
 import os
 
 
@@ -12,7 +12,7 @@ def _list(name: str, default: str) -> list[str]:
 
 APP_VERSION = os.getenv("APP_VERSION", "dev")
 
-# --- base de données : rôle `github_topics` (lecture sur github/embedding/profiles, écriture sur topics) ----------------
+# --- database: role `github_topics` (read on github/embedding/profiles, write on topics) ---------------------------------
 DB = dict(
     host=os.getenv("POSTGRES_HOST", "localhost"),
     port=int(os.getenv("POSTGRES_PORT", "5432")),
@@ -24,26 +24,26 @@ DB = dict(
 )
 POOL_MAX = int(os.getenv("DB_POOL_MAX", "8"))
 
-# --- authentification : on délègue à l'analyzer (GET /auth/me avec le même jeton) -------------------------------------
+# --- authentication: delegated to the analyzer (GET /auth/me with the same token) --------------------------------------
 ANALYZER_URL = os.getenv("ANALYZER_URL", "https://analyzer.gitreporeco.duckdns.org").rstrip("/")
 AUTH_CACHE_SECONDS = float(os.getenv("AUTH_CACHE_SECONDS", "30"))
 AUTH_TIMEOUT_SECONDS = float(os.getenv("AUTH_TIMEOUT_SECONDS", "5"))
-PUBLIC_READ = _bool("PUBLIC_READ", True)       # True : lectures (modèles, métriques, recommandations) sans compte ; actions = admin
+PUBLIC_READ = _bool("PUBLIC_READ", True)       # True: reads (models, metrics, recommendations) need no account; actions = admin
 
 CORS_ORIGINS = _list("CORS_ORIGINS", "https://gitreporeco.duckdns.org,http://gitreporeco.duckdns.org,"
                                      "https://reporeco.duckdns.org,http://reporeco.duckdns.org,http://localhost:4200")
 
-# --- ressources de l'entraînement (le conteneur porte en plus ses plafonds : 16 Go / 4 cœurs) -------------------------
-TRAIN_CPUS = int(os.getenv("TRAIN_CPUS", "4"))       # threads BLAS / numba du processus d'entraînement
+# --- training resources (the container also enforces its own limits: 16 GB / 4 cores) -----------------------------------
+TRAIN_CPUS = int(os.getenv("TRAIN_CPUS", "4"))       # BLAS / numba threads of the training process
 ASSIGN_CPUS = int(os.getenv("ASSIGN_CPUS", "2"))
 JOB_POLL_SECONDS = float(os.getenv("JOB_POLL_SECONDS", "2"))
-AUTO_ASSIGN_MINUTES = int(os.getenv("AUTO_ASSIGN_MINUTES", "60"))   # 0 : désactivé. Classe les repos arrivés depuis l'entraînement.
+AUTO_ASSIGN_MINUTES = int(os.getenv("AUTO_ASSIGN_MINUTES", "60"))   # 0: disabled. Classifies repos that arrived since training.
 
-# --- stockage des distributions ----------------------------------------------------------------------------------------
-TOP_K_TOPICS = int(os.getenv("TOP_K_TOPICS", "20"))        # topics conservés par repo (le reste de la masse est négligeable)
+# --- distribution storage ---------------------------------------------------------------------------------------------
+TOP_K_TOPICS = int(os.getenv("TOP_K_TOPICS", "20"))        # topics kept per repo (the rest of the mass is negligible)
 MIN_STORE_PROB = float(os.getenv("MIN_STORE_PROB", "0.001"))
 ASSIGN_BATCH = int(os.getenv("ASSIGN_BATCH", "5000"))
 
-# --- recommandations ---------------------------------------------------------------------------------------------------
+# --- recommendations --------------------------------------------------------------------------------------------------
 RELATION_WEIGHTS = {"owned": 1.0, "starred": 0.8, "watching": 0.5}
 MAX_K = 50

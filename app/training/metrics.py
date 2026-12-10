@@ -1,4 +1,4 @@
-"""Métriques intrinsèques d'un modèle de topics (aucune vérité terrain n'existe : on en combine plusieurs, chacune partielle)."""
+"""Intrinsic metrics of a topic model (no ground truth exists: several are combined, each partial)."""
 from collections import Counter
 
 import numpy as np
@@ -13,7 +13,7 @@ def unit(a: np.ndarray) -> np.ndarray:
 
 
 def to_dist(X: np.ndarray, centroids: np.ndarray, temperature: float) -> np.ndarray:
-    """softmax(cos(e, centroïde_k) / T). Même calcul pour un repo du fit, du hold-out ou d'un profil : c'est ce qui les rend comparables."""
+    """softmax(cos(e, centroid_k) / T). Same computation for a fit repo, a hold-out repo or a profile: this is what makes them comparable."""
     z = (unit(np.asarray(X, dtype=np.float32)) @ centroids.T) / temperature
     z -= z.max(axis=1, keepdims=True)
     e = np.exp(z)
@@ -32,12 +32,12 @@ def size_and_diversity(topic_words: list[list[str]], sizes: np.ndarray, n_fit: i
         "size_median": float(np.median(sizes)) if len(sizes) else 0.0,
         "size_max": int(sizes.max()) if len(sizes) else 0,
         "size_max_share": float(sizes.max() / max(n_fit, 1)) if len(sizes) else 0.0,
-        "word_diversity": float(len(set(all_words)) / max(len(all_words), 1)),      # 1 = aucun mot répété d'un topic à l'autre
+        "word_diversity": float(len(set(all_words)) / max(len(all_words), 1)),      # 1 = no word repeated from one topic to another
     }
 
 
 def npmi_coherence(docs: list[str], topic_words: list[list[str]], max_docs: int = 30_000, seed: int = 0) -> dict:
-    """Cohérence NPMI (moyenne sur les paires de mots de chaque topic, présence dans un document) : -1 à 1, plus haut = mots qui vont ensemble."""
+    """NPMI coherence (mean over the word pairs of each topic, presence in a document): -1 to 1, higher = words that go together."""
     rng = np.random.default_rng(seed)
     if len(docs) > max_docs:
         docs = [docs[i] for i in rng.choice(len(docs), max_docs, replace=False)]
@@ -68,9 +68,9 @@ def npmi_coherence(docs: list[str], topic_words: list[list[str]], max_docs: int 
 
 
 def external_tag_agreement(tags: list[list[str]], topics: np.ndarray, min_tag_repos: int = 50) -> dict:
-    """Accord avec les topics GitHub (étiquettes posées à la main par les auteurs), indicatif : chaque repo est représenté par son tag
-    le plus fréquent dans le corpus (parmi les tags d'au moins `min_tag_repos` repos). Homogénéité : un topic ne mélange pas les tags ;
-    complétude : un tag ne se disperse pas sur plusieurs topics."""
+    """Agreement with GitHub topics (labels set by hand by the authors), indicative: each repo is represented by its most
+    frequent tag in the corpus (among tags of at least `min_tag_repos` repos). Homogeneity: a topic does not mix tags;
+    completeness: a tag is not scattered over several topics."""
     freq = Counter(t.lower() for ts in tags for t in set(ts))
     common = {t for t, c in freq.items() if c >= min_tag_repos}
     y_true, y_pred = [], []
@@ -87,7 +87,7 @@ def external_tag_agreement(tags: list[list[str]], topics: np.ndarray, min_tag_re
 
 
 def distribution_quality(X: np.ndarray, topics: np.ndarray, centroids: np.ndarray, temperature: float, max_n: int = 20_000, seed: int = 0) -> dict:
-    """Netteté des distributions et fiabilité du rattachement, mesurées sur un sous-échantillon."""
+    """Sharpness of the distributions and reliability of the assignment, measured on a subsample."""
     rng = np.random.default_rng(seed)
     if len(X) > max_n:
         sel = rng.choice(len(X), max_n, replace=False)

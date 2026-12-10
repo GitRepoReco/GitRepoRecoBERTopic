@@ -1,4 +1,4 @@
-"""Gestionnaire de jobs : annulation, processus tué, redémarrage, verrou. Les commandes de job sont remplacées par des commandes factices."""
+"""Job manager: cancellation, killed process, restart, lock. Job commands are replaced by dummy commands."""
 import sys
 import time
 
@@ -27,7 +27,7 @@ def test_killed_process_is_reported_as_failed(client, model_a):
         j = wait_job(client, r.json()["id"], 30)
     finally:
         mgr.cmd_factory = old
-    assert j["status"] == "failed" and "mémoire" in j["message"]
+    assert j["status"] == "failed" and "memory" in j["message"]
     assert any(e["level"] == "error" for e in client.get(f"/jobs/{j['id']}").json()["events"])
 
 
@@ -57,7 +57,7 @@ def test_cancel_running_training_stops_process_and_frees_the_model(client, model
         alive = False
     assert not alive
     assert client.get(f"/models/{mid}").json()["status"] == "failed"
-    assert client.post(f"/jobs/{jid}/cancel", headers=ADMIN).status_code == 409           # déjà annulé
+    assert client.post(f"/jobs/{jid}/cancel", headers=ADMIN).status_code == 409           # already cancelled
     client.delete(f"/models/{mid}", headers=ADMIN)
 
 
@@ -71,7 +71,7 @@ def test_queued_job_cancelled_before_start_and_one_job_at_a_time(client, model_a
             time.sleep(0.2)
         j2 = client.post(f"/models/{model_a}/evaluate", headers=ADMIN, json={}).json()["id"]
         time.sleep(1)
-        assert client.get(f"/jobs/{j2}").json()["status"] == "queued"                   # un seul job à la fois
+        assert client.get(f"/jobs/{j2}").json()["status"] == "queued"                   # a single job at a time
         assert client.post(f"/jobs/{j2}/cancel", headers=ADMIN).json()["status"] == "cancelled"
         wait_job(client, j1, 30)
     finally:
@@ -92,13 +92,13 @@ def test_recover_marks_interrupted_work_as_failed(client):
 def test_only_one_manager_runs(client):
     assert client.app.state.jobs.enabled is True
     other = JobManager()
-    assert other.start() is False and other.enabled is False                              # verrou consultatif déjà pris
+    assert other.start() is False and other.enabled is False                              # advisory lock already taken
     other.stop()
 
 
 def test_failing_training_marks_model_failed(client):
     r = client.post("/models", headers=ADMIN, json={"name": "too-small", "params": {**SMALL, "sample_size": 100}})
     j = wait_job(client, r.json()["job"]["id"], 120)
-    assert j["status"] == "failed" and "trop petit" in j["message"].lower()
+    assert j["status"] == "failed" and "too small" in j["message"].lower()
     assert client.get(f"/models/{r.json()['model']['id']}").json()["status"] == "failed"
     client.delete(f"/models/{r.json()['model']['id']}", headers=ADMIN)

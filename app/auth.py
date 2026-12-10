@@ -1,8 +1,8 @@
-"""Authentification déléguée à l'analyzer : le jeton reçu est présenté à GET {ANALYZER_URL}/auth/me.
+"""Authentication delegated to the analyzer: the received token is presented to GET {ANALYZER_URL}/auth/me.
 
-Choix de simplicité assumé : les comptes et les rôles restent gérés à un seul endroit (l'analyzer). Le résultat est mis en
-cache AUTH_CACHE_SECONDS (30 s) pour ne pas appeler l'analyzer à chaque requête : retirer un compte ou changer un rôle prend
-donc effet avec au plus ce délai. Une erreur réseau n'est jamais mise en cache et donne un 503, pas un 401.
+Deliberate simplicity: accounts and roles are managed in one single place (the analyzer). The result is cached for
+AUTH_CACHE_SECONDS (30 s) so the analyzer is not called on every request: removing an account or changing a role
+therefore takes effect after at most that delay. A network error is never cached and yields a 503, not a 401.
 """
 import hashlib
 import threading
@@ -28,18 +28,18 @@ def _http() -> httpx.Client:
 
 
 def _fetch_me(token: str) -> dict | None:
-    """Appel réel à l'analyzer. None si le jeton est refusé ; HTTPException 503 si l'analyzer est injoignable."""
+    """Real call to the analyzer. None if the token is rejected; HTTPException 503 if the analyzer is unreachable."""
     try:
         r = _http().get(f"{config.ANALYZER_URL}/auth/me", headers={"Authorization": f"Bearer {token}"})
     except httpx.HTTPError:
-        raise HTTPException(503, "Service d'authentification injoignable.") from None
+        raise HTTPException(503, "Authentication service unreachable.") from None
     if r.status_code in (401, 403):
         return None
     if r.status_code != 200:
-        raise HTTPException(503, f"Service d'authentification : réponse inattendue ({r.status_code}).")
+        raise HTTPException(503, f"Authentication service: unexpected response ({r.status_code}).")
     data = r.json()
     if data.get("role") not in ("viewer", "admin") or not data.get("username"):
-        raise HTTPException(503, "Service d'authentification : réponse invalide.")
+        raise HTTPException(503, "Authentication service: invalid response.")
     return {"id": data.get("id"), "username": data["username"], "role": data["role"]}
 
 
@@ -67,7 +67,7 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-_scheme = HTTPBearer(auto_error=False, description="Jeton obtenu sur l'analyzer (POST /auth/login).")
+_scheme = HTTPBearer(auto_error=False, description="Token obtained from the analyzer (POST /auth/login).")
 
 
 def optional_user(creds: HTTPAuthorizationCredentials | None = Depends(_scheme)) -> dict | None:
@@ -76,24 +76,24 @@ def optional_user(creds: HTTPAuthorizationCredentials | None = Depends(_scheme))
         return None
     user = authenticate(token)
     if user is None:
-        raise HTTPException(401, "Jeton invalide ou expiré.", headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(401, "Invalid or expired token.", headers={"WWW-Authenticate": "Bearer"})
     return user
 
 
 def require_user(user: dict | None = Depends(optional_user)) -> dict:
     if user is None:
-        raise HTTPException(401, "Authentification requise.", headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(401, "Authentication required.", headers={"WWW-Authenticate": "Bearer"})
     return user
 
 
 def require_admin(user: dict = Depends(require_user)) -> dict:
     if user["role"] != "admin":
-        raise HTTPException(403, "Réservé aux administrateurs.")
+        raise HTTPException(403, "Administrators only.")
     return user
 
 
 def read_access(user: dict | None = Depends(optional_user)) -> dict | None:
-    """Lectures : libres si PUBLIC_READ, sinon un compte (viewer ou admin) est requis."""
+    """Reads: open if PUBLIC_READ, otherwise an account (viewer or admin) is required."""
     if not config.PUBLIC_READ and user is None:
-        raise HTTPException(401, "Authentification requise.", headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(401, "Authentication required.", headers={"WWW-Authenticate": "Bearer"})
     return user

@@ -1,4 +1,4 @@
-"""Accès PostgreSQL : un petit pool pour l'API, des connexions dédiées pour les processus d'entraînement."""
+"""PostgreSQL access: a small pool for the API, dedicated connections for the training processes."""
 import contextlib
 import threading
 
@@ -33,7 +33,7 @@ def close_pool() -> None:
 
 @contextlib.contextmanager
 def conn_ctx():
-    """Connexion du pool ; commit si tout va bien, rollback sinon ; une connexion cassée n'est pas remise dans le pool."""
+    """Pool connection; commits if all goes well, rolls back otherwise; a broken connection is not returned to the pool."""
     pool = _get_pool()
     conn = pool.getconn()
     broken = False

@@ -1,5 +1,5 @@
-"""Fixtures : base de test `svc_test` (créée avec GitRepoSetup : schémas github, embedding, profiles, topics + rôle github_topics),
-données SYNTHÉTIQUES (repos SV_*, 20 thèmes) et analyzer simulé. Variable TOPICS_TEST_DB=1 pour activer ces tests."""
+"""Fixtures: test database `svc_test` (created with GitRepoSetup: schemas github, embedding, profiles, topics + role github_topics),
+SYNTHETIC data (SV_* repos, 20 themes) and a simulated analyzer. Set TOPICS_TEST_DB=1 to enable these tests."""
 import hashlib
 import os
 import random
@@ -72,7 +72,7 @@ def _seed():
 @pytest.fixture(scope="session")
 def seeded():
     if not os.getenv("TOPICS_TEST_DB"):
-        pytest.skip("TOPICS_TEST_DB non défini : tests de base ignorés")
+        pytest.skip("TOPICS_TEST_DB not set: database tests skipped")
     by_theme = _seed()
     yield by_theme
     c = _su(); cur = c.cursor()
@@ -96,7 +96,7 @@ def client(seeded, analyzer_calls):
         analyzer_calls["n"] += 1
         if token == "down-token":
             from fastapi import HTTPException
-            raise HTTPException(503, "Service d'authentification injoignable.")
+            raise HTTPException(503, "Authentication service unreachable.")
         return users.get(token)
     auth._fetch_me = fake
     from app.main import app

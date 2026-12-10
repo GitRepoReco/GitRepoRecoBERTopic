@@ -1,9 +1,9 @@
-"""Évaluation hors ligne de la recommandation : on cache une part des repos d'un profil, on recommande avec le reste, on regarde
-si les repos cachés ressortent. Comparaison avec deux références : kNN sur les embeddings (sans topics) et popularité (étoiles).
+"""Offline evaluation of the recommendation: part of a profile's repos is hidden, recommendations are made with the rest, and we check
+whether the hidden repos come back. Compared with two baselines: kNN on embeddings (no topics) and popularity (stars).
 
-Limites à garder en tête : un profil ne liste que ses repos étoilés / possédés / suivis (au plus 50 par relation) : un repo
-recommandé et absent de cette liste n'est pas forcément mauvais. Avec peu de profils, les chiffres sont indicatifs ; ce qui compte
-est la COMPARAISON entre versions et avec les références, à profils identiques.
+Limits to keep in mind: a profile only lists its starred / owned / followed repos (at most 50 per relation): a recommended repo
+that is absent from that list is not necessarily a bad one. With few profiles the figures are indicative; what matters
+is the COMPARISON between versions and against the baselines, on identical profiles.
 """
 import json
 import math
@@ -49,7 +49,7 @@ def _embeddings(conn, ids: list[str]) -> dict:
 
 
 def _list_stats(conn, items: list[dict], stars_by_id: dict | None = None) -> dict:
-    """Diversité intra-liste (1 - cosinus moyen entre paires) et popularité médiane (log10 des étoiles)."""
+    """Intra-list diversity (1 - mean cosine between pairs) and median popularity (log10 of stars)."""
     ids = _ranked(items)
     emb = _embeddings(conn, ids)
     vs = [emb[i] for i in ids if i in emb]
@@ -73,13 +73,13 @@ def evaluate(conn, job, model_id: int, params: dict) -> dict:
         cur.execute("SELECT login FROM profiles.profiles ORDER BY login LIMIT %s", (max_profiles,))
         logins = [r[0] for r in cur.fetchall()]
     conn.commit()
-    job.event(f"{len(logins)} profils candidats (au moins {min_repos} repos avec embedding, {mask_frac:.0%} cachés)")
+    job.event(f"{len(logins)} candidate profiles (at least {min_repos} repos with an embedding, {mask_frac:.0%} hidden)")
     rng = np.random.default_rng(seed)
     acc = {m: {k: {"hit": [], "recall": [], "ndcg": []} for k in KS} for m in ("model", "knn_baseline", "popularity_baseline")}
     stats = {m: {"diversity": [], "log10_stars_median": [], "ids": set(), "n_slots": 0} for m in acc}
     per_profile, n_topics_per_list = [], []
     for n, login in enumerate(logins):
-        job.progress(n / max(len(logins), 1), "evaluation", f"profil {n + 1}/{len(logins)}")
+        job.progress(n / max(len(logins), 1), "evaluation", f"profile {n + 1}/{len(logins)}")
         try:
             prof = rec.fetch_profile(conn, login)
         except (rec.ProfileNotReady, rec.ProfileNotFound):
@@ -91,7 +91,7 @@ def evaluate(conn, job, model_id: int, params: dict) -> dict:
         mask[rng.choice(len(prof.ids), n_mask, replace=False)] = True
         visible = prof.subset(~mask)
         masked_ids = {prof.ids[i] for i in np.where(mask)[0]}
-        if rt.algorithm == "bertopic":                                      # un repo caché hors du corpus rattaché serait injoignable : on l'écarte
+        if rt.algorithm == "bertopic":                                      # a hidden repo outside the attached corpus would be unreachable: drop it
             with conn.cursor() as cur:
                 cur.execute("SELECT repository_id FROM topics.repo_assignments WHERE model_id = %s AND repository_id = ANY(%s)", (model_id, list(masked_ids)))
                 masked_ids &= {r[0] for r in cur.fetchall()}
@@ -128,7 +128,7 @@ def evaluate(conn, job, model_id: int, params: dict) -> dict:
     for method in acc:
         mm = {f"@{k}": {key: (float(np.mean(v)) if v else None) for key, v in acc[method][k].items()} for k in KS}
         st = stats[method]
-        mm["coverage"] = len(st["ids"]) / st["n_slots"] if st["n_slots"] else None                 # 1 = aucune recommandation répétée d'un profil à l'autre
+        mm["coverage"] = len(st["ids"]) / st["n_slots"] if st["n_slots"] else None                 # 1 = no recommendation repeated from one profile to another
         mm["intra_list_diversity"] = float(np.mean(st["diversity"])) if st["diversity"] else None
         mm["log10_stars_median"] = float(np.mean(st["log10_stars_median"])) if st["log10_stars_median"] else None
         out["methods"][method] = mm
@@ -136,12 +136,12 @@ def evaluate(conn, job, model_id: int, params: dict) -> dict:
         out["model_topics_per_list"] = float(np.mean(n_topics_per_list))
     out["per_profile"] = per_profile
     if n_profiles < 10:
-        out["caveat"] = f"{n_profiles} profil(s) seulement : les chiffres sont indicatifs. Ingérer davantage de profils (au moins une trentaine) pour comparer des versions."
+        out["caveat"] = f"Only {n_profiles} profile(s): the figures are indicative. Ingest more profiles (at least thirty) to compare versions."
     if n_profiles:
         with conn.cursor() as cur:
             cur.execute("INSERT INTO topics.evaluations (model_id, job_id, kind, params, metrics) VALUES (%s, %s, 'recommendation_offline', %s::jsonb, %s::jsonb)",
                         (model_id, job.job_id, json.dumps(params), json.dumps(out)))
         conn.commit()
     else:
-        job.event("Aucun profil exploitable : évaluation non enregistrée.", "warning")
+        job.event("No usable profile: evaluation not saved.", "warning")
     return out
