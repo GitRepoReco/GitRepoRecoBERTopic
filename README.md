@@ -123,3 +123,18 @@ The database tests use synthetic data (`SV_*`, 20 themes) and simulate the analy
 - 30 s authentication cache: a removed account or a changed role takes effect after that delay.
 - Recommendations only cover repos already assigned to the active version; a freshly ingested profile has to wait for the encoder (409 until then).
 - No rate limiting on public routes (each call is light: a few SQL queries).
+
+## Recommendation quality (README filter)
+
+A repo without a real README (empty, badges only, a few words) gets an embedding built from its name alone: it "looks like" many other
+empty repos without sharing any topic. By default (`quality=true`, both recommendation endpoints) the service therefore:
+
+- computes a profile's interests and center **only from its informative repos**: cleaned README (same cleaning as the training text) of at
+  least `MIN_README_CHARS` characters, and a distribution that is not mostly in hidden (noise) topics (`MAX_HIDDEN_MASS`);
+- **recommends only repos with such a README** (candidates are over-read `CANDIDATE_OVERFETCH` times, then filtered, so the list stays full);
+- if fewer than `QUALITY_MIN_KEEP` profile repos qualify, completes with the ones that have the most text and sets `profile.fallback: true`.
+
+The response `profile` block reports `n_repos`, `n_used`, `n_excluded_no_readme`, `n_excluded_off_topic`, `fallback`. `?quality=false`
+(or `"quality": false` in the POST body) gives the previous behavior. The offline evaluation does not use the filter, so its metrics stay
+comparable across versions. No schema change; settings: `MIN_README_CHARS` (200), `QUALITY_MIN_KEEP` (3), `MAX_HIDDEN_MASS` (0.5),
+`CANDIDATE_OVERFETCH` (6). Tests: `tests/test_quality.py` (no database).

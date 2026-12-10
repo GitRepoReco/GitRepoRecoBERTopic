@@ -11,6 +11,7 @@ import numpy as np
 
 from .. import config
 from ..training import metrics
+from . import quality as quality_mod
 from .runtime import Runtime
 
 REPO_COLS = ("r.id, r.name, r.full_name, r.description, r.url, r.homepage_url, r.open_graph_image_url, r.stars, r.forks, r.language, "
@@ -144,7 +145,7 @@ def _filters_sql(filters: bool, owner: str | None) -> tuple[str, list]:
     return sql, args
 
 
-def _bertopic_candidates(conn, rt, topic_id, c, min_p, limit, exclude, filters, owner) -> list[dict]:
+def _bertopic_candidates(conn, rt, topic_id, c, min_p, limit, exclude, filters, owner, readable: bool = False) -> list[dict]:
     fsql, fargs = _filters_sql(filters, owner)
     sql = (f"SELECT {REPO_COLS}, 1 - (e.embedding <=> %s::vector) AS score, rt.prob FROM topics.repo_topics rt "
            "JOIN github.repositories r ON r.id = rt.repository_id JOIN embedding.repo_embeddings e ON e.repository_id = rt.repository_id "
@@ -152,14 +153,15 @@ def _bertopic_candidates(conn, rt, topic_id, c, min_p, limit, exclude, filters, 
            "ORDER BY e.embedding <=> %s::vector LIMIT %s")
     cv = _vec(c)
     with conn.cursor() as cur:
-        cur.execute(sql, [cv, rt.model_id, topic_id, min_p, list(exclude), *fargs, cv, limit])
+        cur.execute(sql, [cv, rt.model_id, topic_id, min_p, list(exclude), *fargs, cv, limit * (config.CANDIDATE_OVERFETCH if readable else 1)])
         rows = cur.fetchall()
     conn.commit()
-    return [{**_row(_KEYS, r[:len(_KEYS)]), "score": float(r[len(_KEYS)]), "topic_prob": float(r[len(_KEYS) + 1])} for r in rows]
+    items = [{**_row(_KEYS, r[:len(_KEYS)]), "score": float(r[len(_KEYS)]), "topic_prob": float(r[len(_KEYS) + 1])} for r in rows]
+    return quality_mod.keep_readable(conn, items, limit) if readable else items
 
 
 def recommend_bertopic(conn, rt: Runtime, prof: ProfileData, k: int = 15, n_topics: int = 4, min_p: float = 0.3,
-                       exclude: set | None = None, filters: bool = True, owner: str | None = None) -> dict:
+                       exclude: set | None = None, filters: bool = True, owner: str | None = None, readable: bool = False) -> dict:
     exclude = set(prof.all_ids if exclude is None else exclude)
     d = profile_distribution(rt, prof)
     cos_best = (metrics.unit(prof.X) @ rt.C.T).max(1)
@@ -170,7 +172,7 @@ def recommend_bertopic(conn, rt: Runtime, prof: ProfileData, k: int = 15, n_topi
     w = np.array([i["weight"] for i in ints]); w = w / w.sum()
     slots = np.maximum(1, np.round(w * k)).astype(int)
     c = center(prof)
-    pools = [_bertopic_candidates(conn, rt, i["topic_id"], c, min_p, k + 5, exclude, filters, owner) for i in ints]
+    pools = [_bertopic_candidates(conn, rt, i["topic_id"], c, min_p, k + 5, exclude, filters, owner, readable) for i in ints]
     chosen, seen = [[] for _ in ints], set()
     total = 0
     for j, (pool, n) in enumerate(zip(pools, slots)):                  # 1st pass: the slots of each interest
@@ -197,17 +199,19 @@ def recommend_bertopic(conn, rt: Runtime, prof: ProfileData, k: int = 15, n_topi
     return out
 
 
-def recommend_knn(conn, prof: ProfileData, k: int = 15, exclude: set | None = None, filters: bool = True, owner: str | None = None) -> dict:
+def recommend_knn(conn, prof: ProfileData, k: int = 15, exclude: set | None = None, filters: bool = True, owner: str | None = None,
+                  readable: bool = False) -> dict:
     exclude = set(prof.all_ids if exclude is None else exclude)
     fsql, fargs = _filters_sql(filters, owner)
     cv = _vec(center(prof))
     sql = (f"SELECT {REPO_COLS}, 1 - (e.embedding <=> %s::vector) AS score FROM embedding.repo_embeddings e "
            f"JOIN github.repositories r ON r.id = e.repository_id WHERE r.id <> ALL(%s){fsql} ORDER BY e.embedding <=> %s::vector LIMIT %s")
     with conn.cursor() as cur:
-        cur.execute(sql, [cv, list(exclude), *fargs, cv, k])
+        cur.execute(sql, [cv, list(exclude), *fargs, cv, k * (config.CANDIDATE_OVERFETCH if readable else 1)])
         rows = cur.fetchall()
     conn.commit()
-    return {"interests": [], "items": [{**_row(_KEYS, r[:len(_KEYS)]), "score": float(r[len(_KEYS)])} for r in rows]}
+    items = [{**_row(_KEYS, r[:len(_KEYS)]), "score": float(r[len(_KEYS)])} for r in rows]
+    return {"interests": [], "items": quality_mod.keep_readable(conn, items, k) if readable else items}
 
 
 def add_similar_to(conn, prof: ProfileData, items: list[dict]) -> None:
@@ -229,13 +233,21 @@ def add_similar_to(conn, prof: ProfileData, items: list[dict]) -> None:
 
 
 def recommend(conn, rt: Runtime, prof: ProfileData, k: int = 15, **kw) -> dict:
+    """`quality=True`: the interests are computed from the informative repos of the profile only, and only repos with a usable README
+    are recommended (see quality.py). The offline evaluation keeps the default (False) so that its metrics stay comparable."""
     t0 = time.perf_counter()
     k = max(1, min(int(k), config.MAX_K))
+    report = None
+    use_quality = bool(kw.get("quality", False))
+    if use_quality:
+        prof, report = quality_mod.select_profile_repos(conn, rt, prof)
     if rt.algorithm == "bertopic":
-        res = recommend_bertopic(conn, rt, prof, k, **{x: kw[x] for x in ("n_topics", "min_p", "filters", "owner", "exclude") if x in kw})
+        res = recommend_bertopic(conn, rt, prof, k, readable=use_quality, **{x: kw[x] for x in ("n_topics", "min_p", "filters", "owner", "exclude") if x in kw})
     else:
-        res = recommend_knn(conn, prof, k, **{x: kw[x] for x in ("filters", "owner", "exclude") if x in kw})
+        res = recommend_knn(conn, prof, k, readable=use_quality, **{x: kw[x] for x in ("filters", "owner", "exclude") if x in kw})
     if kw.get("explain", True):
         add_similar_to(conn, prof, res["items"])
+    if report:
+        res["quality"] = report
     res["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return res

@@ -47,3 +47,12 @@ ASSIGN_BATCH = int(os.getenv("ASSIGN_BATCH", "5000"))
 # --- recommendations --------------------------------------------------------------------------------------------------
 RELATION_WEIGHTS = {"owned": 1.0, "starred": 0.8, "watching": 0.5}
 MAX_K = 50
+
+# --- recommendation quality: only repos with a real README are used as a basis, and only such repos are recommended ---------
+# A repo is "readable" when its README, once cleaned like the training text (badges, images, code, links, boilerplate removed),
+# still has at least MIN_README_CHARS characters. An empty README gives an embedding built from the name alone: it "looks like"
+# lots of other empty repos without any real topic in common.
+MIN_README_CHARS = int(os.getenv("MIN_README_CHARS", "200"))
+QUALITY_MIN_KEEP = int(os.getenv("QUALITY_MIN_KEEP", "3"))             # below this many usable profile repos, the best remaining ones complete the set
+MAX_HIDDEN_MASS = float(os.getenv("MAX_HIDDEN_MASS", "0.5"))           # a profile repo whose topic mass is mostly in hidden (noise) topics is left out
+CANDIDATE_OVERFETCH = int(os.getenv("CANDIDATE_OVERFETCH", "6"))       # candidates read per slot before dropping the ones without README

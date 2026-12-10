@@ -493,13 +493,16 @@ def _log_prediction(conn, rt, login, n_repos, k, latency_ms) -> None:
 
 def _payload(rt, prof, res, login) -> dict:
     return {"login": login, "model": {"id": rt.model_id, "name": rt.name, "algorithm": rt.algorithm},
-            "profile": {"n_repos": prof.n_total, "n_used": len(prof.ids), "n_pending_embeddings": prof.n_pending},
+            "profile": {"n_repos": prof.n_total, "n_pending_embeddings": prof.n_pending,
+                        **{"n_used": len(prof.ids), **res.get("quality", {})}},
             "interests": res["interests"], "profile_confidence": res.get("profile_confidence"), "items": res["items"], "latency_ms": res["latency_ms"]}
 
 
 @app.get("/recommendations/{login}")
 def recommendations(login: str, k: int = Query(15, ge=1, le=config.MAX_K), n_topics: int = Query(4, ge=1, le=8), min_p: float = Query(0.3, ge=0.0, le=1.0),
-                    model_id: int | None = None, explain: bool = True, _=Depends(auth.read_access)) -> dict:
+                    model_id: int | None = None, explain: bool = True,
+                    quality: bool = Query(True, description="Rely only on profile repos with a usable README, and recommend only such repos."),
+                    _=Depends(auth.read_access)) -> dict:
     """Repos recommended to an already ingested GitHub user (profiles.*), according to the active version (or `model_id`)."""
     login = login.strip().lower()
     if not LOGIN_RE.match(login):
@@ -512,8 +515,8 @@ def recommendations(login: str, k: int = Query(15, ge=1, le=config.MAX_K), n_top
             raise HTTPException(404, f"Unknown profile '{login}': request its synchronization (analyzer, POST /profiles).") from None
         except rec.ProfileNotReady as e:
             raise HTTPException(409, {"message": "Profile awaiting vectorization: try again in a few minutes.", **e.info}) from None
-        res = rec.recommend(conn, rt, prof, k, n_topics=n_topics, min_p=min_p, owner=login, explain=explain)
-        _log_prediction(conn, rt, login, len(prof.ids), k, res["latency_ms"])
+        res = rec.recommend(conn, rt, prof, k, n_topics=n_topics, min_p=min_p, owner=login, explain=explain, quality=quality)
+        _log_prediction(conn, rt, login, res.get("quality", {}).get("n_used", len(prof.ids)), k, res["latency_ms"])
     return _payload(rt, prof, res, login)
 
 
@@ -524,6 +527,7 @@ class AdHocRequest(BaseModel):
     n_topics: int = Field(4, ge=1, le=8)
     min_p: float = Field(0.3, ge=0.0, le=1.0)
     model_id: int | None = None
+    quality: bool = Field(True, description="Rely only on repos with a usable README, and recommend only such repos.")
 
 
 @app.post("/recommendations")
@@ -535,7 +539,7 @@ def recommendations_adhoc(body: AdHocRequest, _=Depends(auth.read_access)) -> di
             prof = rec.profile_from_names(conn, body.repositories)
         except rec.ProfileNotReady as e:
             raise HTTPException(409, {"message": str(e), **e.info}) from None
-        res = rec.recommend(conn, rt, prof, body.k, n_topics=body.n_topics, min_p=body.min_p)
+        res = rec.recommend(conn, rt, prof, body.k, n_topics=body.n_topics, min_p=body.min_p, quality=body.quality)
     return _payload(rt, prof, res, None)
 
 

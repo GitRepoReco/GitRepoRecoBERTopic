@@ -16,6 +16,10 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-https://gitreporeco.duckdns.org,http://gitreporeco.duckdns.org,http://localhost:4200}
       TRAIN_CPUS: ${TRAIN_CPUS:-4}
       AUTO_ASSIGN_MINUTES: ${AUTO_ASSIGN_MINUTES:-60}
+      MIN_README_CHARS: ${MIN_README_CHARS:-200}
+      QUALITY_MIN_KEEP: ${QUALITY_MIN_KEEP:-3}
+      MAX_HIDDEN_MASS: ${MAX_HIDDEN_MASS:-0.5}
+      CANDIDATE_OVERFETCH: ${CANDIDATE_OVERFETCH:-6}
 
     ports:
       - "${TOPICS_PORT:-32003}:8000"
